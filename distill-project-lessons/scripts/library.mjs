@@ -1,3 +1,4 @@
+import {curate,digestReview,outdated} from './review.mjs';
 import {loadCatalog,search,summary,views,materialize} from './catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,7 +11,7 @@ const {values:o,positionals:[action]}=parseArgs({allowPositionals:true,options:{
   query:{type:'string'},config:{type:'string'},from:{type:'string'},name:{type:'string'},expect:{type:'string'},
   'no-install':{type:'boolean'},approve:{type:'string',multiple:true}
 }});
-const usage='node library.mjs list|search|inspect|plan|apply [--query TEXT] [--config FILE] [--name NAME] [--from RESULT] [--no-install] [--expect PLAN_ID] [--approve PLATFORM:NAME]';
+const usage='node library.mjs list|search|inspect|digest|plan|apply|curate-plan|curate-apply [--query TEXT] [--config FILE] [--name NAME] [--from RESULT] [--no-install] [--expect PLAN_ID] [--approve PLATFORM:NAME]';
 const plain = b => b.toString('utf8');
 const value = v => Buffer.from(JSON.stringify(v,null,2)+'\n');
 const infoFile='local/发布清单.private.json';
@@ -146,6 +147,7 @@ function preview(cfg,snapshot){
   }
   for(const [name,w] of snapshot.workflows){
     const base=current(cfg.root,name);
+    if(!patch&&base?.identity&&outdated(base.identity,db))fail('旧技能已过期，不能从旧快照安装。');
     if(base?.identity&&!patch&&base.hash!==w.hash)fail('已有新版技能，请用 format 4 更新。');
     const decision=strategy(base,w);
     const revision=base?base.revision+(decision.action==='unchanged'?0:1):0;
@@ -194,13 +196,16 @@ function archive(cfg,snap){
 }
 function rebuildIndex(cfg){
   const lines=['# 项目复盘索引','','按项目归档，日期采用 UTC。请勿对外分享 local 下的内容。'];
-  if(stat(path.join(cfg.root,'registry.json')))lines.push('','[个人偏好](个人偏好.md) · [精华提示词库](精华提示词库.md) · [经验库](经验库.md) · [技能注册表](registry.json)');
+  if(stat(path.join(cfg.root,'registry.json')))lines.push('','[当前可用经验](当前可用经验.md) · [个人偏好](个人偏好.md) · [精华提示词库](精华提示词库.md) · [经验库](经验库.md) · [技能注册表](registry.json)');
+  const stale=new Set(summary(loadCatalog(cfg.root).db).staleSkills);
   const central=path.join(cfg.root,'skills');
   const names=folders(central);
   if(names.length)lines.push('','## 当前技能','');
   for(const n of names){
+    if(stale.has(n)){lines.push('- '+n+' · 关联规则已变，停止复用并核查已安装的副本。');continue}
     try{const latest=current(cfg.root,n);if(latest)lines.push('- ['+n+'](skills/'+n+'/SKILL.md) · v'+version(latest.revision));}catch{lines.push('- 有一项版本记录异常，请检查 list。')}
   }
+  lines.push('','## 历史快照','','下方保留当时的判断，可能已撤回。日常复用请先看当前可用经验。');
   const dir=path.join(cfg.root,'projects');
   for(const project of folders(dir).filter(x=>projectPattern.test(x))){
     lines.push('','## '+project,'');
@@ -250,12 +255,15 @@ function saveCatalog(cfg,snap,run,final){
     if(bytes)ensure(path.join(cfg.root,'backups',run,final?'published':'before','registry.json'),bytes);
     atomic(file,value(db),maybeHash(bytes));
   }
-  if(final)for(const [name,parts] of Object.entries(views(db))){
+  if(final)writeViews(cfg,db);
+  return summary(db);
+}
+function writeViews(cfg,db){
+  for(const [name,parts] of Object.entries(views(db))){
     const p=path.join(cfg.root,name),old=regular(p),next=Buffer.from(parts.join('\n\n')+'\n');
     if(old&&!plain(old).startsWith(parts[0]+'\n'))fail('保留经验库中的非受管文件 '+p);
     if(!old?.equals(next))atomic(p,next,maybeHash(old));
   }
-  return summary(db);
 }
 function apply(cfg,snap,plan,approved){
   const run=snap.manifest.id+'-'+randomUUID().slice(0,8);
@@ -324,8 +332,54 @@ function apply(cfg,snap,plan,approved){
   if(result.errors.length)process.exitCode=2;
   return result;
 }
+// This path never accesses projects, chat logs or platform copies.
+function curateLibrary(cfg){
+  const file=path.resolve(o.from);
+  function compute(){
+    const {db,bytes,base,file:registry}=loadCatalog(cfg.root);
+    if(!bytes)fail('没有可整理的本地经验库。');
+    const source=read(file),{db:next,review}=curate(db,JSON.parse(plain(source).replace(/^\uFEFF/,'')));
+    const planId=digest(JSON.stringify([cfg.root,base,digest(bytes),digest(source)]));
+    return {plan:{...review,before:summary(db),after:summary(next),planId},next,bytes,registry};
+  }
+  if(action==='curate-plan')return print(compute().plan);
+  const lock=path.join(cfg.root,'.publish.lock');
+  if(!o.expect)fail('先检查整理计划。');
+  fs.writeFileSync(lock,String(process.pid),{flag:'wx',mode:0o600});
+  try{
+    const {plan,next,bytes,registry}=compute();
+    if(plan.planId!==o.expect)fail('整理计划已变化，请重新预览。');
+    const backup=path.join(cfg.root,'backups','curation-'+randomUUID());
+    const files=['registry.json','索引.md',...Object.keys(views(next))];
+    const saved=new Map();
+    for(const f of files){
+      const dest=path.join(cfg.root,f),old=regular(dest);
+      if(f!=='registry.json'&&old&&!plain(old).startsWith(f==='索引.md'?'# 项目复盘索引\n':views(next)[f][0]+'\n'))
+        fail('已有非受管文件 '+f);
+      if(old)ensure(path.join(backup,f),old);
+      saved.set(dest,old);
+    }
+    ensure(path.join(backup,'plan.private.json'),value(plan));
+    let changed=false;
+    try{
+      atomic(registry,value(next),digest(bytes));changed=true;
+      writeViews(cfg,next);rebuildIndex(cfg);
+      if(!read(registry).equals(value(next)))fail('写入未通过验证。');
+    }catch(e){
+      if(changed)for(const [p,old] of saved)if(old&&!old.equals(read(p)))atomic(p,old,digest(read(p)));
+      throw e;
+    }
+    print({backup,after:plan.after,impacted:plan.impacted,installed:0});
+  }finally{fs.unlinkSync(lock)}
+}
 function run(){
-  const cfg=settings(o.config,o['no-install']);
+  const maintenance=['digest','curate-plan','curate-apply'].includes(action);
+  const cfg=settings(o.config,maintenance||o['no-install']);
+  if(action==='digest'){
+    const {db}=loadCatalog(cfg.root);
+    return print({catalog:summary(db),groups:digestReview(db,o.query),withdrawals:db.withdrawals||[]});
+  }
+  if(maintenance&&o.from)return curateLibrary(cfg);
   if(action==='search'&&o.query?.trim())return print(search(loadCatalog(cfg.root).db,o.query));
   if(action==='list')return print(inventory(cfg));
   if(action==='inspect'&&o.name)return print(inventory(cfg,o.name));

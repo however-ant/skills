@@ -1,9 +1,10 @@
+import {changeSignal,changes} from './review.mjs';
 import {router,touches} from './routing.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {parseArgs} from 'node:util';
-import {scope,records,clean,hash,fail,write,fresh} from './common.mjs';
+import {scope,records,canReadZstd,clean,hash,fail,write,fresh} from './common.mjs';
 
 const help='node history.mjs list|collect [--project DIR] [--folder | --workspace] [--map FILE] [--include OLD_DIR] [--codex-home DIR] [--claude-home DIR] [--only SESSION,...] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--out NEW_PRIVATE_DIR]';
 const {values:o,positionals}=parseArgs({allowPositionals:true,options:{
@@ -13,7 +14,7 @@ const {values:o,positionals}=parseArgs({allowPositionals:true,options:{
 }});
 if(o.help){console.log(help);process.exit(0)}
 const action=positionals[0];
-const counts={files:0,other:0,subagents:0,unknown:0,unreadable:0,invalid:0,oversize:0,
+const counts={compressed:0,unsupportedZstd:0,files:0,other:0,subagents:0,unknown:0,unreadable:0,invalid:0,oversize:0,
   filteredByDate:0,excludedContexts:0,duplicates:0,clipped:0,reviewTurns:0};
 const warnings=[];
 function* walk(dir,depth=0){
@@ -25,7 +26,7 @@ function* walk(dir,depth=0){
     const p=path.join(dir,ent.name);
     if(ent.isSymbolicLink())continue;
     if(ent.isDirectory()&&ent.name!=='subagents')yield*walk(p,depth+1);
-    if(ent.isFile()&&/\.jsonl$/i.test(ent.name)&&!ent.name.startsWith('agent-'))yield p;
+    if(ent.isFile()&&/\.jsonl(?:\.zst)?$/i.test(ent.name)&&!ent.name.startsWith('agent-'))yield p;
   }
 }
 async function header(f,tool){
@@ -52,6 +53,10 @@ async function find(s){
   for(const [tool,d] of sources){
     for(const f of walk(d)){
       counts.files++;
+      if(/\.zst$/i.test(f)){
+        counts.compressed++;
+        if(!canReadZstd){counts.unsupportedZstd++;continue}
+      }
       try{
         const h=await header(f,tool);
         if(!h){counts.unknown++;continue}
@@ -64,6 +69,8 @@ async function find(s){
       }catch{counts.unreadable++}
     }
   }
+  if(counts.unsupportedZstd)warnings.push('跳过 '+counts.unsupportedZstd+' 个压缩日志，当前 Node 缺少 zstd。请使用 Node 24 LTS 或带 zstd 的 22.15+。');
+  if(counts.unreadable)warnings.push('部分日志头不可读，覆盖范围不完整。');
   for(const group of groups.values()){
     group.parts.sort((a,b)=>a.time.localeCompare(b.time)||a.file.localeCompare(b.file));
     let cur=group;const seen=new Set();
@@ -94,6 +101,7 @@ function human(v){
     .trim();
 }
 const flags=[
+ ['变更',changeSignal],
  ['偏好',/喜欢|习惯|风格|口吻|语气|偏好|格式|模板|太像|ai\s*味|prefer|style|tone|template/i],
  ['时效',/仅这次|本次|这一次|只限|临时|以后|每次|今后|only this|this time|from now/i],
  ['纠偏',/不是|不对|还是没|错了|改回|搞错|重新|应该是|我说的|不要再|仍然|instead|wrong|not what|revert/i],
@@ -204,7 +212,7 @@ async function run(){
   const info={routing:s.routing.projects,workspace:!!o.workspace,project:s.root,scope:s.mode,roots:s.roots,counts,warnings,sessions};
   if(action==='list'){console.log(JSON.stringify(info,null,2));return}
   const out=fresh(o.out),batches=[],seen=new Set(),repeats=new Map(),sources={};
-  let block='',total=0;
+  let block='',total=0;const decisions=[];
   const replay=new Map();
   function flush(){
     if(!block)return;
@@ -236,10 +244,11 @@ async function run(){
       if(ids.some(x=>seen.has(x))){counts.duplicates++;continue}
       ids.forEach(x=>seen.add(x));
       const ref=u.partKey+'L'+u.n;
-      const entry={ref,event:hash(g.family+'|'+(u.uid||u.t+'|'+u.n)+'|'+digest),route:u.route,family:g.family,day,signals:flags.filter(([,r])=>r.test(question)).map(([v])=>v),
+      const entry={ref,at:u.t,event:hash(g.family+'|'+(u.uid||u.t+'|'+u.n)+'|'+digest),route:u.route,family:g.family,day,signals:flags.filter(([,r])=>r.test(question)).map(([v])=>v),
         user:question,assistant_claim:u.answer,exit_signals:u.checks};
       if(u.aborted)entry.aborted=true;
       if(u.edited)entry.edited=true;
+      if(entry.signals.includes('变更'))decisions.push(entry);
       const line=JSON.stringify(entry)+'\n';
       if(block.length+line.length>22000)flush();block+=line;total++;session.kept++;
       const norm=u.norm;
@@ -252,8 +261,8 @@ async function run(){
   const repeated=[...repeats.values()].filter(v=>v.length>1).sort((a,b)=>b.length-a.length);
   if(!total)warnings.push('没有可用的项目对话，请核对路径、时间范围或提供旧材料。');
   const withEvidence=sessions.filter(x=>x.kept>0).length;
-  const summary={...info,withEvidence,range:[o.since||null,o.until||null],total,batches,repeated};
+  const summary={...info,decisionRefs:changes(decisions),withEvidence,range:[o.since||null,o.until||null],total,batches,repeated};
   write(out,'index.json',summary);write(out,'sources.private.json',sources);
-  console.log(JSON.stringify({out,project:s.root,mode:s.mode,sessions:groups.length,withEvidence,total,batches:batches.length,counts,warnings},null,2));
+  console.log(JSON.stringify({out,project:s.root,mode:s.mode,sessions:groups.length,withEvidence,total,batches:batches.length,decisionPoints:decisions.length,counts,warnings},null,2));
 }
 run().catch(e=>{console.error(e.message);process.exitCode=1});

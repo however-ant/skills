@@ -2,6 +2,8 @@
 
 沿用 [基础字段](delivery.md) 的证据核验和输出结构，参照 [完整示例](example-v4.json)。顶层 `format` 为数字 4。工程、提示词和技能下标互相独立。一次处理一个 split 输出项目。
 
+先按 [最终要求复核](review.md) 填写 review 和 projectReason，检查弃用、修改与活动范围。历史方案仅作为证据。库内已有项目的撤回和跨项目精简使用专门的预览命令。
+
 ## 经验
 
 每条 lessons 延续 title、kind、status、refs、quote 或 paraphrase、problem、change、proof、limit，增加以下字段。

@@ -69,7 +69,7 @@ const lesson=(d,t,options={})=>({...example.lessons[0],title:'报告语气',stat
 const prompt={...example.prompts[0],text:'根据样本润色报告，保留原话。',title:'润色',when:'修改报告',except:'直译任务'};
 const skill={name:'write-personal-report',displayName:'个人报告',type:'preference',aliases:['报告润色'],tags:['report'],description:'撰写个人报告时使用',basedOn:[1]};
 const skill2={...skill,name:'edit-lab-notes',displayName:'修改实验笔记',aliases:[],body:'保留原始数据。',description:'修改实验笔记的文字表达'};
-const data={...example,lessons:[lesson(a,q),lesson(a,once,{scope:'project',once:true,rule:'只写三段。'})],prompts:[prompt,{...prompt,text:'本次只写三段。',basedOn:[2]}],workflows:[skill,skill2]};
+const data={...example,review:{activity:'报告写作'},lessons:[lesson(a,q),lesson(a,once,{scope:'project',once:true,rule:'只写三段。'})],prompts:[prompt,{...prompt,text:'本次只写三段。',basedOn:[2]}],workflows:[skill,skill2]};
 function render(src,d,bad=false){
   const res=cli('render',['--from',src,'--draft',save(tmp(),d),'--out',tmp()],bad);
   return bad?res:res.dest;
@@ -122,7 +122,7 @@ const held={...synonyms,lessons:[lesson(b,q,{rule:'使用套话。',conflict:'�
 const heldResult=publish(render(b,held));assert.equal(db().lessons.length,2);
 assert.ok(!read(path.join(heldResult.archive,'share','给其他AI的提示词.md')).includes('根据样本'));
 console.log('OK portable preference skills, stable identities, alias reuse, deduplicated evidence, prompts, scope and contradiction checks');
-const local={...data,lessons:[lesson(a,'不要消耗宝石。',{scope:'project',context:'资源操作',rule:'禁止消耗宝石。',kind:'行为约束'})],
+const local={...data,lessons:[lesson(a,'不要消耗宝石。',{scope:'project',projectReason:'仅适用于这个项目的虚拟货币',context:'资源操作',rule:'禁止消耗宝石。',kind:'行为约束'})],
   workflows:[{name:'resource-rule',type:'constraint',description:'执行资源相关任务时使用',basedOn:[1]}],prompts:[]};
 const pr=publish(render(a,local));assert.equal(pr.skills[0].targets.codex,'local-only');
 assert.ok(!fs.existsSync(installed('cx','resource-rule')));

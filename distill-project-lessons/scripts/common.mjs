@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -67,10 +68,18 @@ export function scope(opt){
 }
 
 // Only bounded lines are decoded. Skip large embedded images and tool responses.
+export const canReadZstd=typeof zlib.createZstdDecompress==='function';
 export async function* records(file,meta=false){
   let parts=[],size=0,skip=false,n=0,bytes=0;
   const max=meta?4*1024*1024:8*1024*1024;
-  const stream=fs.createReadStream(file,{highWaterMark:meta?16384:131072});
+  const compressed=/\.zst$/i.test(file);
+  if(compressed&&!canReadZstd)fail('此 Node.js 不支持 zstd。');
+  const source=fs.createReadStream(file,{highWaterMark:meta?16384:131072});
+  const stream=compressed?zlib.createZstdDecompress():source;
+  if(compressed){
+    source.on('error',e=>stream.destroy(e));
+    source.pipe(stream);
+  }
   function decode(){
     ++n;let row=null;
     if(!skip){
@@ -96,7 +105,7 @@ export async function* records(file,meta=false){
       }
     }
     if(size){const entry=decode();if(!entry.blank)yield entry}
-  }finally{stream.destroy()}
+  }finally{source.destroy();stream.destroy()}
 }
 
 export function clean(input,roots=[]){

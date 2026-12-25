@@ -21,6 +21,7 @@ function doRender(){
   const idx=readJSON(path.join(o.from,'index.json')),draft=readJSON(o.draft);
   const v4=draft.format===4;
   if(draft.format!==undefined&&!v4)fail('Unknown draft format.');
+  if(idx.partition&&idx.decisionRefs&&!draft.review?.activity)fail('需要 review.activity，按交付目的命名，勿以来源项目代替。');
   if(idx.partition&&!v4)fail('分组材料需要 format 4。');
   if(v4&&draft.workflow)fail('Use workflows for format 4.');
   const data=new Map();
@@ -56,7 +57,7 @@ function doRender(){
   const c=idx.counts;
   const retro=['# '+privateText(draft.title,'title'),privateText(draft.summary,'summary'),
     '## 取材范围',
-    '匹配 '+idx.sessions.length+' 个候选会话，其中 '+idx.sessions.filter(x=>x.kept>0).length+' 个会话共保留 '+idx.total+' 轮对话。已去重 '+c.duplicates+' 轮，排除复盘请求 '+c.reviewTurns+' 轮。截短 '+c.clipped+' 段，跳过超长行 '+c.oversize+' 条、损坏行 '+c.invalid+' 条。全库有 '+c.unknown+' 个来源不明文件、'+c.unreadable+' 个读取异常。各项为记录统计，不能当作独立案例数。',
+    '匹配 '+idx.sessions.length+' 个候选会话，其中 '+idx.sessions.filter(x=>x.kept>0).length+' 个会话共保留 '+idx.total+' 轮对话。已去重 '+c.duplicates+' 轮，排除复盘请求 '+c.reviewTurns+' 轮。截短 '+c.clipped+' 段，跳过超长行 '+c.oversize+' 条、损坏行 '+c.invalid+' 条。全库有 '+c.unknown+' 个来源不明文件、'+c.unreadable+' 个读取异常、'+(c.unsupportedZstd||0)+' 个压缩文件因缺少支持被跳过。各项为记录统计，不能当作独立案例数。',
     '证据代号中的 L 后面是原始行号。下方结论由复盘助手归纳，记录中出现的成功声明仍需核验。'];
   const handbook=['# 可迁移经验','按场景选用。下列做法来自有限案例，先核对适用条件，避免直接套用。'];
   const lib=['# 可复制的提示词','选择符合任务的段落，替换花括号中的变量后，连同必要的输入材料发给新助手。不需要原始聊天记录。'];
@@ -96,6 +97,11 @@ function doRender(){
   for(const w of workflows)links(w.basedOn,'workflow.basedOn');
   for(const p of prompts)links(p.basedOn,'prompts.basedOn');
   const knowledge=v4?prepare(cfg,projectKey,id,draft,data,portable):null;
+  if(v4){
+    retro.push('## 最终要求复核',knowledge.patch.activity||'未指定任务类型');
+    for(const d of knowledge.patch.changes)retro.push(d.ref+' · '+d.result+' · '+d.reason);
+    for(const d of knowledge.patch.held)retro.push('仅保留记录 '+d.number+' · '+d.reason+(d.existingIds?.length?' · 库内仍有效，需单独核对 '+d.existingIds.join('、'):''));
+  }
   if(v4)for(const [i,l] of knowledge.resolved.entries()){
     retro.push('经验 '+(i+1)+'　'+(l?l.id+' · '+l.scope+' · '+l.context+(l.once?' · 仅限原任务':'')+'　'+l.rule:'仅留在本次复盘，暂不合并。'));
   }
@@ -174,6 +180,6 @@ function doRender(){
   }
   write(local,'发布清单.private.json',{format:v4?4:1,id,projectKey,candidates,
     files:Object.fromEntries(files.map(f=>[f,digest(fs.readFileSync(path.join(dest,f)))]))});
-  console.log(JSON.stringify({dest,lessons:lessons.length,prompts:used.size,held:knowledge?.patch.held,workflow:candidates[0]?.name||null,workflows:candidates.map(x=>x.name)},null,2));
+  console.log(JSON.stringify({dest,lessons:lessons.length,prompts:used.size,active:knowledge?.patch.lessons.filter(l=>l.active&&!l.once).length,held:knowledge?.patch.held,workflow:candidates[0]?.name||null,workflows:candidates.map(x=>x.name)},null,2));
 }
 try{doRender()}catch(e){console.error(e.message);process.exitCode=1}

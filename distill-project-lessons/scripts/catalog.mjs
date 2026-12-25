@@ -1,3 +1,4 @@
+import {adjudicate,usable,outdated,digestReview,withdrawn} from './review.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fail} from './common.mjs';
@@ -39,20 +40,20 @@ export function search(db,query){
     }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,20);
   }
   return {
-    lessons:rank(db.lessons.map(({evidence,history,...l})=>({...l,...stats(l,evidence)})),l=>[l.id,l.rule,l.context,...l.tags,...l.variants]),
-    prompts:rank(db.prompts.map(p=>({...p,stale:stale(p,db)})),p=>[p.id,p.title,p.when,p.text,...p.lessonIds]),
-    skills:rank(db.skills.map(s=>({...s,stale:stale(s,db)})),s=>[s.id,s.name,s.displayName,s.purpose,s.when,s.description,...s.aliases,...s.tags,...s.lessonIds])
+    lessons:rank(db.lessons.filter(usable).map(({evidence,history,...l})=>({...l,...stats(l,evidence)})),l=>[l.id,l.activity,l.rule,l.context,...l.tags,...l.variants]),
+    prompts:rank(db.prompts.filter(p=>!p.retired&&!stale(p,db)).map(p=>({...p,stale:stale(p,db)})),p=>[p.id,p.activity,p.title,p.when,p.text,...p.lessonIds]),
+    skills:rank(db.skills.filter(s=>!stale(s,db)).map(s=>({...s,stale:stale(s,db)})),s=>[s.id,s.name,s.displayName,s.purpose,s.when,s.description,...s.aliases,...s.tags,...s.lessonIds])
   };
 }
 function stats(l,rows){
   return {sources:unique(rows.map(e=>e.event)).length,projects:unique(rows.map(e=>e.project)).length,
     verifiedProjects:unique(rows.filter(e=>e.revision===l.revision&&['检查通过','用户确认','成品可见'].includes(e.status)).map(e=>e.project)).length};
 }
-const stale=(entry,db)=>entry.lessonIds.some(id=>byId(db.lessons,id)?.revision!==entry.revisions[id]);
+const stale=outdated;
 export function summary(db){
-  return {revision:db.revision,lessons:db.lessons.length,prompts:db.prompts.length,skills:db.skills.length,
+  return {revision:db.revision,lessons:db.lessons.filter(usable).length,historyEntries:db.lessons.length,retired:db.lessons.filter(l=>l.retired).length,prompts:db.prompts.filter(p=>!p.retired&&!stale(p,db)).length,skills:db.skills.length,
     staleSkills:db.skills.filter(x=>stale(x,db)).map(x=>x.name),
-    stalePrompts:db.prompts.filter(x=>stale(x,db)).map(x=>x.id)};
+    stalePrompts:db.prompts.filter(x=>!x.retired&&stale(x,db)).map(x=>x.id)};
 }
 const blank=()=>({format:4,revision:0,lessons:[],prompts:[],skills:[]});
 function legacy(name,base){
@@ -100,10 +101,15 @@ function checkRules(rows,project){
 // All proposals are computed against one frozen catalog, then checked again by plan/apply.
 export function prepare(cfg,project,run,draft,refs,portable){
   const {db,base}=loadCatalog(cfg.root);
-  const patch={base,lessons:[],prompts:[],revisions:[],held:[]};
+  const review=adjudicate(draft,refs),activity=review.activity;
+  const patch={base,activity,changes:review.changes,lessons:[],prompts:[],revisions:[],held:[]};
   const text=(s,k)=>single(s,k,portable);
   const array=(v,k)=>list(v,k,portable);
-  const resolved=[],generated=[],proposed=new Set();
+  const resolved=[],generated=[],proposed=new Set(),excluded=new Set();
+  const invalid=content=>withdrawn(db,activity,content)||[...review.rejected.keys()].some(n=>{
+    const old=norm(draft.lessons[n-1].rule);
+    return old.length>=4&&norm(content).includes(old);
+  });
   for(const [i,x] of draft.lessons.entries()){
     if(!scopes.includes(x.scope)||typeof (x.once??false)!=='boolean')fail('Expected personal, task, domain, stack or project. Use project with once for one-off requirements.');
     if(x.once&&x.scope!=='project')fail('仅限本次的要求必须归入 project。');
@@ -114,7 +120,16 @@ export function prepare(cfg,project,run,draft,refs,portable){
     const context=text(x.context,'context'),rule=text(x.rule,'rule');
     const events=unique(x.refs.map(ref=>refs.get(ref).event||ref));
     const identity={scope:x.scope,context,project:x.scope==='project'?project:null,once:!!x.once,event:x.once?events[0]:null};
-    const candidates=db.lessons.filter(l=>boundary(l)===boundary(identity));
+    const cause=review.rejected.get(i+1)||(x.detail?'仅保留为本次记录':'');
+    const archived=db.lessons.some(l=>l.retired&&(!l.project||l.project===project)&&
+      [l.rule,...l.variants].some(r=>norm(r)===norm(rule)));
+    if(cause||archived||invalid(context+' '+rule)){
+      const existingIds=x.detail?[]:db.lessons.filter(l=>usable(l)&&(!l.project||l.project===project)&&
+        (x.sameAs===l.id||x.revise===l.id||[l.rule,...l.variants].some(r=>norm(r)===norm(rule)))).map(l=>l.id);
+      existingIds.forEach(k=>excluded.add(k));
+      patch.held.push({number:i+1,existingIds,reason:cause||'已撤回或合并，禁止从旧记录重新启用'});resolved.push(null);continue;
+    }
+    const candidates=db.lessons.filter(l=>!l.retired&&boundary(l)===boundary(identity));
     const exact=candidates.find(l=>[l.rule,...l.variants].some(v=>norm(v)===norm(rule)));
     const requested=x.sameAs||x.revise;
     if(x.sameAs&&x.revise)fail('Choose sameAs or revise.');
@@ -149,25 +164,31 @@ export function prepare(cfg,project,run,draft,refs,portable){
       text(x.reason,'sameAs reason');
       l.variants=unique([...l.variants,rule]);
     }
+    if(activity&&!l.activity)l.activity=activity;
     l.active||=active;
     l.tags=unique([...l.tags,...array(x.tags,'tags')]);
     for(const ref of unique(x.refs)){
       const row=refs.get(ref),event=row.event||ref;
       if(!l.evidence.some(e=>e.event===event&&e.project===project&&e.revision===l.revision&&e.status===x.status))
-        l.evidence.push({project,run,ref,event,family:row.family,status:x.status,revision:l.revision});
+        l.evidence.push({project,run,ref,event,at:row.at||row.day,family:row.family,status:x.status,revision:l.revision,projectReason:x.projectReason});
     }
     if(!proposed.has(l.id))patch.lessons.push(l);
     proposed.add(l.id);resolved.push(l);
   }
+  if(invalid([draft.trial,draft.counterexample].join(' ')))fail('试用示例中有已弃用要求。');
+  if([...excluded].some(k=>proposed.has(k)))fail('同一经验同时被引用和排除，请核实最终要求。');
   const rowsFor=w=>w.basedOn.map(n=>resolved[n-1]);
   const allowed=rows=>rows.every(l=>l?.active&&!l.once);
   for(const p of draft.prompts){
     const rows=rowsFor(p);
     if(!allowed(rows))continue;
+    if(invalid([p.title,p.when,p.text,p.check,p.except,p.method,p.risk,p.inputs].join(' ')))fail('提示词含已弃用要求，请删除该内容。');
     const key=rows.find(l=>l.project)?.project||null;
     const exactId=token('P',JSON.stringify([key,norm(p.when),norm(p.text),norm(p.except)]));
     const id=p.sameAs||exactId;
     const old=byId(db.prompts,id);
+    if(old?.lessonIds.some(k=>excluded.has(k)))fail('提示词仍关联本次排除的经验，请先核对旧库。');
+    if(old?.retired)fail('该提示词已停用，请重新提炼。');
     if(p.sameAs){
       if(!old||old.project!==key||stale(old,db)||old.lessonIds.slice().sort().join()!==idsOf(rows).sort().join())
         fail('提示词范围、来源或有效性不符，请新建或核对同义条目。');
@@ -176,7 +197,7 @@ export function prepare(cfg,project,run,draft,refs,portable){
     }
     const links=unique([...(old?.lessonIds||[]),...idsOf(rows)]).map(n=>byId(db.lessons,n));
     if(old&&stale(old,db)&&old.lessonIds.some(n=>!idsOf(rows).includes(n)))continue;
-    const prompt={id,project:key,lessonIds:idsOf(links),revisions:versions(links)};
+    const prompt={id,activity:activity||old?.activity,project:key,lessonIds:idsOf(links),revisions:versions(links)};
     for(const k of ['title','when','text','check','except','inputs'])if(p[k])prompt[k]=portable(p[k],k);
     patch.prompts.push(prompt);
   }
@@ -184,6 +205,7 @@ export function prepare(cfg,project,run,draft,refs,portable){
     checkRules(rows,meta.project);
     meta.lessonIds=idsOf(rows);meta.revisions=versions(rows);
     const content=renderSkill(meta,rows,portable);
+    if(rows.some(l=>excluded.has(l.id))||invalid(content)||withdrawn(db,meta.activity||activity,content))fail('技能中有已弃用的要求。');
     if(generated.some(g=>g.name===meta.name))fail('同一技能请先合并为一个提案 '+meta.name);
     const priorFile=prior&&current(cfg.root,prior.name);
     const mode=priorFile&&content.startsWith(priorFile.content.trimEnd()+'\n')?'extend':'full';
@@ -198,7 +220,7 @@ export function prepare(cfg,project,run,draft,refs,portable){
     checkRules(rows,project);
     const description=portable(w.description,'description');
     if(description.length>800||/[\n<>]/.test(description))fail('Invalid description.');
-    const newMeta={name,type,displayName:text(w.displayName||name,'displayName'),description,
+    const newMeta={name,type,activity,displayName:text(w.displayName||name,'displayName'),description,
       purpose:text(w.purpose||description,'purpose'),when:text(w.when||description,'when'),
       aliases:array(w.aliases,'aliases'),tags:array(w.tags,'tags'),intro:w.body?portable(w.body,'body'):'',
       project:rows.some(l=>l.project)?project:null};
@@ -241,7 +263,7 @@ export function prepare(cfg,project,run,draft,refs,portable){
   // Refresh all managed dependents, including those outside the current project.
   for(const s of db.skills){
     if(s.legacy||s.project&&s.project!==project||!stale(s,db)||generated.some(g=>g.identity.id===s.id))continue;
-    if(!s.lessonIds.some(id=>proposed.has(id)))continue;
+    if(!s.lessonIds.some(id=>proposed.has(id))||s.lessonIds.some(id=>!usable(byId(db.lessons,id))))continue;
     const {hash,version,...meta}=s;
     build(meta,s.lessonIds.map(id=>byId(db.lessons,id)),s,'关联经验已修订，请检查完整技能。');
     generated.at(-1).refresh=true;
@@ -264,17 +286,25 @@ export function views(db){
   const pref=['# 个人偏好','按适用场景选取。未经核实的推测、一次性要求及项目专属规则不列入此页。'];
   const prompts=['# 精华提示词库','复制前检查适用条件、项目限制与隐私。已过期的提示词需重新提炼。'];
   for(const l of db.lessons){
+    if(!usable(l))continue;
     const info=stats(l,l.evidence);
-    const label=l.once?'仅限原任务':l.active?'已收录':'待验证';
+    const label='已收录';
     const part=['## '+l.id+' · '+safe(l.context),'**'+l.scope+' · '+label+'** '+(l.project||''),safe(l.rule),
       'v'+l.revision+' · 来源项目 '+info.projects+' · 本版本有结果依据的项目 '+info.verifiedProjects];
     lessons.push(...part);
     if(l.active&&!l.project&&(l.scope==='personal'||['个人偏好','表达规范','调研习惯','开发习惯'].includes(l.kind)))pref.push(...part);
   }
   for(const p of db.prompts){
+    if(p.retired||stale(p,db))continue;
     prompts.push('## '+p.id+' · '+safe(p.title),p.project?'仅限 '+p.project:'可跨项目选用');
-    if(stale(p,db)){prompts.push('关联规则有变，暂停复用。');continue}
     prompts.push(safe(p.when),...(p.inputs?[safe(p.inputs)]:[]),'\x60\x60\x60text\n'+p.text+'\n\x60\x60\x60','核验　'+safe(p.check),'例外　'+safe(p.except));
   }
-  return {'经验库.md':lessons,'个人偏好.md':pref,'精华提示词库.md':prompts};
+  const highlights=['# 当前可用经验','按任务查看。每组最多展示 5 条和 1 个提示词。项目限定只在标注的项目使用。其他有效项见经验库。'];
+  for(const group of digestReview(db)){
+    highlights.push('## '+safe(group.activity));
+    for(const l of group.lessons)highlights.push('- '+(l.project?'【'+l.project+'】':'')+safe(l.context)+' · '+safe(l.rule));
+    const p=group.prompts[0];
+    if(p)highlights.push('**'+safe(p.title)+'**'+(p.project?'（仅限 '+p.project+'）':''),'\x60\x60\x60text\n'+p.text+'\n\x60\x60\x60');
+  }
+  return {'当前可用经验.md':highlights,'经验库.md':lessons,'个人偏好.md':pref,'精华提示词库.md':prompts};
 }

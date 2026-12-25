@@ -1,3 +1,4 @@
+import {changes} from './review.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
 import {parseArgs} from 'node:util';
@@ -67,10 +68,10 @@ function run(){
     const physical=group&&group.source!=='map'&&group.paths.length===1?key(path.resolve(idx.project,group.paths[0])):null;
     if(physical&&!inside(physical,idx.project))fail('Project boundary changed. Collect again.');
     const partition={id,physical,workspaceTotal:idx.total,pending:pending.length,shared:rows.filter(r=>r.shared).length};
-    write(dir,'index.json',{...idx,partition,routing:undefined,total:rows.length,batches,sessions,withEvidence:sessions.length,
+    write(dir,'index.json',{...idx,partition,decisionRefs:changes(rows),routing:undefined,total:rows.length,batches,sessions,withEvidence:sessions.length,
       repeated:[...repeats.values()].filter(a=>a.length>1)});
     write(dir,'sources.private.json',Object.fromEntries(Object.entries(sources).filter(([k])=>parts.has(k))));
-    projects.push({id,dir,turns:rows.length,sessions:sessions.length,shared:partition.shared});
+    projects.push({id,dir,decisionPoints:changes(rows).length,turns:rows.length,sessions:sessions.length,shared:partition.shared});
   }
   const result={out,projects,total:idx.total,shared,pending:pending.length,reasons};
   write(out,'routing.private.json',{...result,pendingRefs:pending,segments,decisions});
