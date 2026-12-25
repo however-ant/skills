@@ -2,6 +2,8 @@
 
 [中文新手手册](references/usage.md)　|　[English guide](references/usage.en.md)　|　[config.example.json](config.example.json)
 
+[设计与实现 · 八个常见问题](references/usage.md#8-设计与实现)　|　[Design and implementation · Eight questions](references/usage.en.md#8-design-and-implementation)
+
 v4 按实际项目拆分混合对话，合并多次会话，优先提炼个人偏好、项目约束和精华提示词。第一次使用可以保留全部默认值。**默认归档，自动安装关闭。**
 
 v4 groups sessions by project, splits mixed conversations, and distills personal preferences, scoped constraints, prompts and optional skills. **Archiving is on by default. Automatic installation is off.** You can run your first review without creating a config file.

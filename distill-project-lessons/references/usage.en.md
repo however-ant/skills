@@ -4,6 +4,8 @@
 
 **You can skip configuration on your first run.** Install the review tool, open a project you worked on with an AI assistant, and send a message. After a successful archive, open `索引.md` (the index) to find a reusable prompt.
 
+For mixed conversations, duplicate skills and the reasons behind a merge, jump to [section 8, Design and implementation](#8-design-and-implementation).
+
 There are two separate installation steps. **Installing the review tool** makes `distill-project-lessons` available in your assistant. **Automatic installation of generated skills** makes workflows learned during a review available in other projects. The second step is off by default.
 
 ## 1　Download and install
@@ -267,3 +269,133 @@ node scripts/library.mjs search --query "report"
 The technical sequence is `collect → split → render → plan → apply`. The first four stages collect, split, stage and preview. The last stage archives results and installs skills when configured. Run `node tests/library.mjs` and `node tests/knowledge.mjs` to test with synthetic data and temporary folders. The [collection notes](collection.md), [merging rules](knowledge.md) and [output schema](delivery.md) are in Chinese.
 
 **Privacy.** Scripts process local files. The assistant running the review still receives selected material. Keep personal settings, raw conversations, local files, backups, and temporary data private. Inspect share files for sensitive details before sharing them. Publishing here writes to the local library and enabled directories. It does not push to GitHub.
+
+## 8 Design and implementation
+
+**How can two projects keep separate histories and share a useful prompt?** The review makes two decisions. First it assigns each turn to a project so you can trace the evidence. Then it decides how broadly each lesson applies. Two projects can reuse the same advice and still keep their own exceptions.
+
+The reports, games and clan workbench below are fictional examples of how v4 works. The names are illustrative. The assistant and scripts handle the fields in the tables for you.
+
+### 8.1 Does a lesson have to be a step in a workflow?
+
+“Keep more of my wording in future reports and make them sound less like AI” already expresses a preference. You can keep it on its own or combine it with other requirements.
+
+| What gets saved | Report-writing example | How to reuse it |
+| --- | --- | --- |
+| Lesson L | Preserve the author's voice when writing reports. | Lab reports and course reports can both refer to this rule. |
+| Prompt P | Edit the report using my template and writing sample. Keep my wording. Flag missing experiment notes instead of inventing events. | Paste it into a new chat together with the template, sample and notes. |
+| Skill S | `write-personal-report` applies selected writing conventions when drafting or revising a personal report. | Install it and invoke it for relevant work. A few style instructions can be enough. |
+
+Prompts and skills both link directly to lessons. Two skills can reference the same writing preference. Editing the exported prompt alone will leave both skills unchanged. You can keep a prompt even if no skill is worth installing. Internally, v4 groups skills into preferences, constraints, prompts and workflows. An ordered procedure makes sense when the order matters.
+
+**What does “less like AI” mean?** The assistant can look at writing you approved, your edits and your feedback. If that phrase is the only evidence, it should preserve the request without inventing a personal ban on lists or summaries. A direct request can establish a preference. Claims about technical results need evidence of the outcome.
+
+### 8.2 What if one project spans several chats and one chat switches projects?
+
+Imagine a `Games` workspace with a C Snake project and a Java 2048 project. A review starting at the workspace root might group six sessions like this.
+
+| Session | Evidence | Result |
+| --- | --- | --- |
+| A and B | Both start in `snake/` and cover the same work. | Combine both in the Snake review. |
+| C | Starts in `tiles/`. | Include it in the 2048 review. |
+| D and E | Both start in the parent directory. D edits files under `snake/` and E under `tiles/`. | Use the relevant turn's edit path to identify each project. |
+| First two turns of F | The first names snake and the next switches to tiles. | Split F into two segments, one per project. |
+| Later turns of F | “Check boundaries in both projects” or “change it again.” | Explicitly share the first after review. Keep the second pending if context does not resolve it. |
+
+One invocation can handle multiple projects. The assistant finishes extraction, comparison and archiving for one project before processing the next, so later projects see earlier lessons. Session F appears in both reviews. Adding their session counts can therefore exceed the number of distinct sessions.
+
+1. **Select sessions.** `history.mjs` filters local logs by starting directory, joins parts of the same session and links forks through `family`. It also checks working directories during collection. Starting with only `snake/` can miss D and F, which began in the parent. Use the workspace option in section 2 to include them.
+2. **Suggest a project for each turn.** `routing.mjs` uses directories, build markers, structured edits, some tool working directories and project names or aliases in the message. A single candidate becomes the suggestion. Conflicting candidates, or no match among known subprojects, produce `pending`. With no detected subprojects, `main` is the default and the assistant still checks the actual goal.
+3. **Review assignments.** The assistant can override individual turn references (`ref`) in `decisions.json`. `split.mjs` groups consecutive turns with the same destination within a chat, then gathers all turns for each project. It cannot split sentences inside one turn. Hold an inseparable mixture of unrelated requests for review. Files named `batch-*.jsonl` simply divide the reading into manageable chunks.
+4. **Choose the archive.** For a discovered single-folder project, the physical path determines the project key. Reviewing that folder directly or through its parent can reach the same archive. A user-defined map uses the workspace path and project id, so several directories can form one project. Changing the map does not move old records.
+
+### 8.3 Will both games become one skill? Where do one-off requests go?
+
+**Decide rule by rule.** These examples assume the evidence supports the requirement or method. There is no fixed number of skills for two games.
+
+| Scope | Possible lesson | Where it belongs |
+| --- | --- | --- |
+| Personal `personal` | “Answer me in Chinese by default.” | Across tasks when the user explicitly wants that default. |
+| Task type `task` | “Keep my voice in lab reports.” | Similar reports. Ordinary coding tasks need no such instruction. |
+| Domain `domain` | Separate changes to game state from drawing the display so state changes can be tested independently. | Both games may share this rule, possibly through `test-game-state`. |
+| Technology `stack` | C memory bounds and Java Swing UI-thread requirements. | Keep them separate. The Swing rule applies only where Swing is used. |
+| Project `project` | Collision behavior for one game and tile-merging rules for the other. | Keep each with its own project, even when the testing method transfers. |
+
+**A clan workbench example.** “Never spend gems” is a standing constraint for that project. Any generated skill that uses it stays in the local library during automatic installation. If you also ask for community feedback and open-source implementations to be checked across all development work, those two practices can form a reusable research skill. Keep the narrower scope when only one project's evidence supports it.
+
+**One-off requirements are project constraints.** “Keep this report to three paragraphs” uses `scope=project` and `once=true`. The flag records how long the rule applies. The requirement stays in the project record and cannot enter a skill. A prompt linked to it stays in the private review. To keep a lasting writing preference, separate it from this length limit and link the reusable prompt only to the lasting preference.
+
+### 8.4 If I repeat myself five times, is that five lessons or five successes?
+
+Collection filters recognizable duplicates and some fork replays. During review the assistant checks whether several corrections express a single rule. “Don't spend gems” and “never use gems under any circumstances” can support the same project constraint. New evidence can reinforce the existing entry.
+
+- `sources` counts distinct source events. An explicitly shared turn keeps the same event identifier.
+- `projects` counts distinct projects associated with a lesson. `verifiedProjects` counts projects with user confirmation, a passed check or visible output for the current revision.
+- An explicit requirement can establish a preference or constraint. An assistant's claim, user silence or a successful command exit alone cannot prove that a feature worked. Neither the source count nor the project count measures independent successes.
+
+### 8.5 Who names a skill? Does a different English name create a duplicate?
+
+The reviewing model proposes a command name, display name, purpose, trigger conditions, tags and aliases based on the task. It can work directly from a Chinese request without a word-for-word translation or a manually maintained registry. The script checks for 1 to 64 lowercase English letters, digits and single hyphens, excluding reserved names.
+
+**How IDs start.** The script prefixes the first 16 hexadecimal characters of a SHA-256 digest with the entry type.
+
+| ID | Inputs at creation | What happens on reuse |
+| --- | --- | --- |
+| Lesson L | Scope, normalized context, project key when applicable, source event for a one-off requirement, and normalized rule. | Equivalent wording can be saved as a variant. An approved revision keeps the L ID and advances its revision. |
+| Prompt P | Project key when applicable, usage condition, prompt text and exception. | Changing only the title does not create a new P. An equivalent prompt may explicitly reuse an existing P when its current lesson links match. |
+| Skill S | The initial canonical English command name. | Matching an existing skill keeps its S ID and command name. A proposed new name can become an alias. |
+
+Suppose the library already contains `write-personal-report` and another project suggests `polish-lab-report`. Within the same project restriction, the script looks for overlap among names, display names and aliases, identical normalized bodies, or a match on both purpose and trigger conditions. If they represent the same skill, the assistant can identify it by the existing S ID. You still invoke `write-personal-report`.
+
+An identical name with a different purpose and body needs review. If one skill checks formatting and another revises tone, give them separate names and explain the difference. Resolve ambiguous matches before merging. Renaming a folder by hand can break version tracking.
+
+### 8.6 How does the tool compare wording and avoid merging opposite rules?
+
+The scripts search local text and the reviewing assistant judges meaning. The scripts normalize character forms, case and some spacing, stripping certain list markers and terminal punctuation. Within the same applicability boundary, a normalized rule or a recorded variant can be reused directly.
+
+These are actual v4 `score()` results, rounded to two decimals. The score uses the exact Chinese strings below. Assume each pair initially appears to apply to the same situation.
+
+| First wording | Second wording | Score | How to decide |
+| --- | --- | --- | --- |
+| 报告中保留本人的原话。 | 报告中保留本人的原话！ | 1.00 | Both ask to keep the author's wording. Only the final punctuation changed. Normalization makes them identical. |
+| 报告限 3000 字 | 报告限 5000 字 | 0.75 | The limits are 3000 and 5000 characters. Check whether these are two courses or a change to one course. |
+| 别花宝石 | 任何情况下都不要消耗宝石 | 0.14 | “Don't spend gems” and “never spend gems under any circumstances” share little wording. If both ban all gem spending in the same project, keep the evidence together. |
+
+The last example shows why text search can miss a paraphrase. Try a shared keyword such as “宝石” (gems) and check the original requests. When saving lesson variants, the script also checks digits and some negative phrases. It may recognize only one way of expressing a prohibition. Preserve both quotations and reuse the canonical rule only after verifying it. Never drop a restriction to pass validation. Spelled-out numbers, implicit exceptions and translations still need review.
+
+- `sameAs` reuses an equivalent entry. `distinct` explains why two entries should stay separate.
+- `conflict` holds an unresolved contradiction out of the old rule. `revise` proposes a real change to the old rule for preview and approval.
+- **How the score works.** The script builds sets of adjacent Chinese character pairs and runs of other letters or numbers. The score is twice the number of shared tokens divided by the sum of the two set sizes. Search takes the best field score, giving 1 for a field containing the full query, and lists up to 20 results per category. Within matching boundaries, new lessons trigger a near-match check at 0.72 or above. For new skills the check triggers above 0.62 for purpose or above 0.75 for body text. A threshold signals review. It never authorizes a merge or estimates the chance of success.
+
+### 8.7 Does the registry change how Codex or Claude Code recognizes a skill?
+
+`registry.json` keeps the local relationships between lessons, prompts and skills. On load, the tool checks managed versions against each skill's `state.json` and `SKILL.md`. The generated skill installed in a client contains a stand-alone `SKILL.md`. Here is a simplified example.
+
+```markdown
+---
+name: write-personal-report
+description: Use the supplied template and writing sample when drafting or editing personal reports.
+---
+
+- Report writing · Keep the author's voice and flag missing experiment notes.
+```
+
+Place the file in `write-personal-report/`. Internal IDs, aliases, conversation records and the registry stay private. Check for sensitive material before sharing. The recipient still supplies their template and sample. The review tool itself uses scripts, so install its complete directory.
+
+A client can list a skill and still miss it during automatic selection. Invoke `$write-personal-report` in Codex or `/write-personal-report` in Claude Code when it matters. See the [Agent Skills specification](https://agentskills.io/specification), [Codex guide](https://learn.chatgpt.com/docs/build-skills) and [Claude Code guide](https://code.claude.com/docs/en/skills). Examples of missed selection appear in the [Codex community report](https://github.com/openai/codex/issues/67374) and [Claude Code community report](https://github.com/anthropics/claude-code/issues/21947).
+
+### 8.8 What if I change a preference used by two skills?
+
+Suppose a lab-report skill and a course-report skill both use “keep the first person.” Later you want impersonal prose in lab reports. Check the scope first. If the change is limited to lab reports, record that condition and adjust only the lab skill's links. If both kinds of report should change, revise the shared lesson.
+
+1. The assistant drafts against the current registry. The scripts verify references, applicability and revisions. `plan` shows the old and new rules, affected skills and client differences.
+2. Approving a lesson revision and approving a full skill replacement are separate decisions. An unapproved replacement leaves the previous version in place. Review other projects' private skills within those projects. Rework prompts that reference outdated rules.
+3. `apply` verifies the plan, archives the review and backs up replacements. `staleSkills` and `stalePrompts` flag changed lesson dependencies. `syncStatus` compares a client copy with the library file. Even a `synced` file can still rely on an outdated lesson.
+
+**Ask the assistant to explain a particular decision.**
+
+```text
+$distill-project-lessons Inspect the library for report-writing lessons in read-only mode. Show the rules, scope, evidence and linked skills. Explain which variants were combined, kept separate or left in conflict. Distinguish recorded reasons from your inferences. Do not collect history, edit files or install anything.
+```
+
+**Follow the implementation.** See [history.mjs](../scripts/history.mjs), [routing.mjs](../scripts/routing.mjs) and [split.mjs](../scripts/split.mjs) for session selection and grouping. [catalog.mjs](../scripts/catalog.mjs) handles identity and comparison. [render.mjs](../scripts/render.mjs) and [library.mjs](../scripts/library.mjs) handle export and publication. The [synthetic tests](../tests/knowledge.mjs) exercise the key behaviors.
