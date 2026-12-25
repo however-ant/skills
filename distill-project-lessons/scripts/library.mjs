@@ -1,3 +1,4 @@
+import {decisions,assess} from './reconcile.mjs';
 import {curate,digestReview,outdated} from './review.mjs';
 import {loadCatalog,search,summary,views,materialize} from './catalog.mjs';
 import fs from 'node:fs';
@@ -9,9 +10,10 @@ import {settings,skillName,digest,stat,guard,regular,current} from './settings.m
 
 const {values:o,positionals:[action]}=parseArgs({allowPositionals:true,options:{
   query:{type:'string'},config:{type:'string'},from:{type:'string'},name:{type:'string'},expect:{type:'string'},
-  'no-install':{type:'boolean'},approve:{type:'string',multiple:true}
+  'no-install':{type:'boolean'},'install-missing':{type:'boolean'},manual:{type:'boolean'},full:{type:'boolean'},
+  decisions:{type:'string'},approve:{type:'string',multiple:true}
 }});
-const usage='node library.mjs list|search|inspect|digest|plan|apply|curate-plan|curate-apply [--query TEXT] [--config FILE] [--name NAME] [--from RESULT] [--no-install] [--expect PLAN_ID] [--approve PLATFORM:NAME]';
+const usage='node library.mjs list|search|inspect|digest|plan|apply|curate-plan|curate-apply|update-plan|update-apply [--decisions FILE] [--manual] [--full] [--install-missing] [--query TEXT] [--config FILE] [--name NAME] [--from RESULT] [--no-install] [--expect PLAN_ID] [--approve PLATFORM:NAME]';
 const plain = b => b.toString('utf8');
 const value = v => Buffer.from(JSON.stringify(v,null,2)+'\n');
 const infoFile='local/发布清单.private.json';
@@ -41,6 +43,11 @@ function inventory(cfg,name){
   const library=path.join(cfg.root,'skills');
   const {db}=loadCatalog(cfg.root);
   const result={...cfg,catalog:summary(db),library:[],installed:{},syncStatus:{}};
+  result.coverage=db.skills.filter(s=>!name||s.name===name).map(s=>{
+    const {info}=assess(cfg,db,s);
+    return {name:s.name,linked:s.lessonIds.length,stale:info.stale,paused:info.suspended,
+      unreviewed:info.candidates.map(c=>c.id),blocked:info.blocked};
+  });
   if(name){
     skillName(name);
     result.identity=db.skills.find(s=>s.name===name);
@@ -156,6 +163,10 @@ function preview(cfg,snapshot){
     if(base&&base.hash!==w.hash)entry.diff=delta(base.content,w.content);
     for(const [k,dir] of Object.entries(cfg.targets))
       entry.targets[k]=(w.identity?.project||base?.identity?.project)?{action:'local-only',reason:'仅限来源项目'}:platformPlan(dir,name,w,base);
+    if(base&&(!cfg.auto_update.sync_installed_skills||!cfg.auto_update.enabled)){
+      for(const [k,d] of Object.entries(entry.targets))if(d.action!=='unchanged'&&d.action!=='local-only')
+        entry.targets[k]={action:'sync-disabled'};
+    }
     plan.skills.push(entry);
   }
   const conflicts=(plan.knowledge?.revisions||[]).map(r=>'lesson:'+r.id);
@@ -164,6 +175,9 @@ function preview(cfg,snapshot){
       if(d.action==='conflict')conflicts.push(k+':'+e.name);
   }
   plan.conflicts=conflicts;
+  const effective=structuredClone(db);
+  if(patch)materialize(effective,patch);
+  plan.updates=evaluate(cfg,effective,new Set(snapshot.workflows.keys()));
   plan.planId=digest(JSON.stringify(plan));
   return plan;
 }
@@ -230,7 +244,7 @@ function commitLibrary(cfg,run,e,w,snap){
   const oldState=regular(state);
   const info={identity:w.identity,hash:w.hash,revision:base?base.revision+1:0,
     previous:base?[...new Set([...base.previous,base.hash])]:[],
-    source:snap.manifest.projectKey+'/'+snap.manifest.id};
+    source:snap?snap.manifest.projectKey+'/'+snap.manifest.id:base.source};
   let saved=null;
   if(base){
     saved=backup(cfg,run,name,'library',Buffer.from(base.content));
@@ -258,9 +272,10 @@ function saveCatalog(cfg,snap,run,final){
   if(final)writeViews(cfg,db);
   return summary(db);
 }
-function writeViews(cfg,db){
+function writeViews(cfg,db,missingOnly=false){
   for(const [name,parts] of Object.entries(views(db))){
     const p=path.join(cfg.root,name),old=regular(p),next=Buffer.from(parts.join('\n\n')+'\n');
+    if(missingOnly&&old)continue;
     if(old&&!plain(old).startsWith(parts[0]+'\n'))fail('保留经验库中的非受管文件 '+p);
     if(!old?.equals(next))atomic(p,next,maybeHash(old));
   }
@@ -305,6 +320,7 @@ function apply(cfg,snap,plan,approved){
     record.library=e.library.action==='conflict'?'approved-update':e.library.action;
     record.version=e.version;
     for(const [k,d] of Object.entries(e.targets)){
+      if(d.action==='sync-disabled'){record.targets[k]=d.action;continue}
       if(d.action==='local-only'){record.targets[k]='local-only';continue}
       if(d.action==='blocked'||!allowed(name,k,d)){
         record.targets[k]='skipped: '+d.reason;
@@ -324,6 +340,8 @@ function apply(cfg,snap,plan,approved){
       }catch(err){record.targets[k]='error';result.errors.push(k+' / '+name+' '+err.message)}
     }
   }
+  result.updates=applyUpdates(cfg,plan.updates,run);
+  result.errors.push(...result.updates.errors);
   result.catalog=saveCatalog(cfg,snap,run,true);
   rebuildIndex(cfg);
   const receipt=path.join(snap.dest,'local','发布记录-'+run.slice(-8)+'.private.json');
@@ -332,15 +350,141 @@ function apply(cfg,snap,plan,approved){
   if(result.errors.length)process.exitCode=2;
   return result;
 }
-// This path never accesses projects, chat logs or platform copies.
+
+// The same evaluation is used by a normal review, curation and stand-alone maintenance.
+// A plan includes preconditions and deltas. Never take replacement file bytes from the caller.
+function evaluate(cfg,db,skip=new Set(),standalone=false){
+  const input=o.decisions?read(path.resolve(o.decisions)):null;
+  const selected=decisions(input?JSON.parse(plain(input).replace(/^\uFEFF/,'')):[]);
+  const policy=cfg.auto_update;
+  const work=new Map(),items=[];
+  const opts={manual:standalone&&!!o.manual,full:standalone&&!!o.full};
+  if(standalone&&o.name&&!db.skills.some(s=>s.name===skillName(o.name)))fail('没有这项受管技能。');
+  for(const s of db.skills){
+    if(skip.has(s.name)||standalone&&o.name&&o.name!==s.name)continue;
+    const decision=selected.get(s.name);
+    selected.delete(s.name);
+    const w=assess(cfg,db,s,decision,opts);
+    const item={...w.info,targets:{}};
+    items.push(item);
+    if(!w.base)continue;
+    item.oldHash=w.base.hash;item.newHash=w.hash;
+    item.newIdentity=digest(JSON.stringify(w.identity));
+    if(w.hash!==w.base.hash)item.diff=delta(w.base.content,w.content);
+    if(!s.project&&policy.enabled&&policy.sync_installed_skills){
+      for(const [k,dir] of Object.entries(cfg.targets)){
+        const target=platformPlan(dir,s.name,w,w.base);
+        if(target.action==='install'&&(!standalone||!o['install-missing']||w.identity.suspended))target.action='not-installed';
+        if(target.action==='conflict'){
+          target.action=standalone&&!policy.protect_manual_changes&&cfg.conflict==='ask'?'needs-approval':'protected';
+        }
+        item.targets[k]=target;
+      }
+    }
+    work.set(s.name,w);
+  }
+  if(selected.size)fail('复核文件中有未知、未选中或已在本次草稿中处理的技能。');
+  const report={policy,targets:cfg.targets,skipped:cfg.skipped,items,decisions:maybeHash(input),options:opts};
+  Object.defineProperty(report,'work',{value:work});
+  return report;
+}
+function applyUpdates(cfg,report,run,approved=new Set()){
+  const results=[],errors=[];
+  for(const item of report.items){
+    const w=report.work.get(item.name),name=item.name;
+    const result={name,action:item.action||'blocked',version:item.after,targets:{},backups:[],
+      blocked:item.blocked,pending:item.pending||[]};
+    results.push(result);
+    if(!w)continue;
+    try{
+      const base=current(cfg.root,name);
+      if(base.hash!==item.oldHash||JSON.stringify(base)!==JSON.stringify(w.base))fail('库内版本已变化。');
+      if(w.hash!==base.hash)result.backups.push(commitLibrary(cfg,run,item,w));
+      else if(item.action==='metadata'){
+        const file=path.join(cfg.root,'skills',name,'state.json'),bytes=read(file);
+        const saved=backup(cfg,run,name,'library',Buffer.from(base.content));
+        ensure(path.join(path.dirname(saved),'state.json'),bytes);
+        result.backups.push(saved);
+        atomic(file,value({...JSON.parse(plain(bytes)),identity:w.identity}),digest(bytes));
+      }
+      const saved=current(cfg.root,name);
+      if(saved.hash!==w.hash||digest(JSON.stringify(saved.identity))!==item.newIdentity)
+        fail('库内更新校验失败。');
+    }catch(err){result.action='error';errors.push(name+' '+err.message);continue}
+    for(const [k,d] of Object.entries(item.targets)){
+      result.targets[k]=d.action;
+      if(!['install','update'].includes(d.action)&&!(d.action==='needs-approval'&&approved.has(k+':'+name)))continue;
+      try{
+        const file=path.join(cfg.targets[k],name,'SKILL.md');
+        if(d.hash){
+          const old=read(file);
+          if(digest(old)!==d.hash)fail('目标在预览后变化。');
+          result.backups.push(backup(cfg,run,name,k,old));
+        }else if(stat(path.dirname(file)))fail('目标目录已变化。');
+        atomic(file,Buffer.from(w.content),d.hash);
+        result.targets[k]=d.action==='needs-approval'?'approved-update':d.action;
+      }catch(err){errors.push(k+':'+name+' '+err.message);result.targets[k]='error'}
+    }
+  }
+  if(errors.length)process.exitCode=2;
+  return {results,errors};
+}
+function persistUpdates(cfg,report,run,approved){
+  const {db,bytes,file}=loadCatalog(cfg.root);
+  const target=path.join(cfg.root,'backups',run);
+  const changing=report.items.some(i=>i.action&&i.action!=='unchanged'||
+    Object.values(i.targets).some(t=>['install','update','needs-approval'].includes(t.action)));
+  if(!changing)return {...applyUpdates(cfg,report,run,approved),catalog:summary(db)};
+  if(bytes)ensure(path.join(target,'registry.json'),bytes);
+  const index=regular(path.join(cfg.root,'索引.md'));
+  if(index){
+    if(!plain(index).startsWith('# 项目复盘索引\n'))fail('非受管索引，请先核对。');
+    ensure(path.join(target,'索引.md'),index);
+  }
+  ensure(path.join(target,'update-plan.private.json'),value(report));
+  const result=applyUpdates(cfg,report,run,approved);
+  const next=loadCatalog(cfg.root).db;
+  if(JSON.stringify(db.skills)!==JSON.stringify(next.skills)){
+    next.revision++;next.latest=null;
+    atomic(file,value(next),maybeHash(bytes));
+    writeViews(cfg,next,true);
+    rebuildIndex(cfg);
+  }
+  result.catalog=summary(next);
+  result.backup=target;
+  ensure(path.join(target,'update-result.private.json'),value(result));
+  return result;
+}
+function maintain(cfg){
+  function compute(){
+    const {db,base,bytes}=loadCatalog(cfg.root);
+    const report=evaluate(cfg,db,new Set(),true);
+    report.planId=digest(JSON.stringify([cfg.root,cfg.conflict,base,maybeHash(bytes),report]));
+    return report;
+  }
+  if(action==='update-plan')return print(compute());
+  if(!o.expect||!stat(cfg.root))fail('需要有效的经验库与预览编号。');
+  const lock=path.join(cfg.root,'.publish.lock');
+  fs.writeFileSync(lock,String(process.pid),{flag:'wx',mode:0o600});
+  try{
+    const report=compute();
+    if(report.planId!==o.expect)fail('复核计划变化，请重新预览。');
+    const approved=new Set(o.approve||[]);
+    for(const id of approved)if(!report.items.some(i=>Object.entries(i.targets).some(([k,d])=>d.action==='needs-approval'&&k+':'+i.name===id)))fail('只能确认当前列出的手动改动。');
+    print(persistUpdates(cfg,report,'update-'+randomUUID(),approved));
+  }finally{fs.unlinkSync(lock)}
+}
+
+// Curation needs only the local library and explicitly enabled targets.
 function curateLibrary(cfg){
   const file=path.resolve(o.from);
   function compute(){
     const {db,bytes,base,file:registry}=loadCatalog(cfg.root);
     if(!bytes)fail('没有可整理的本地经验库。');
     const source=read(file),{db:next,review}=curate(db,JSON.parse(plain(source).replace(/^\uFEFF/,'')));
-    const planId=digest(JSON.stringify([cfg.root,base,digest(bytes),digest(source)]));
-    return {plan:{...review,before:summary(db),after:summary(next),planId},next,bytes,registry};
+    const updates=evaluate(cfg,next);
+    const planId=digest(JSON.stringify([cfg.root,base,digest(bytes),digest(source),updates]));
+    return {plan:{...review,before:summary(db),after:summary(next),updates,planId},next,bytes,registry};
   }
   if(action==='curate-plan')return print(compute().plan);
   const lock=path.join(cfg.root,'.publish.lock');
@@ -369,12 +513,17 @@ function curateLibrary(cfg){
       if(changed)for(const [p,old] of saved)if(old&&!old.equals(read(p)))atomic(p,old,digest(read(p)));
       throw e;
     }
-    print({backup,after:plan.after,impacted:plan.impacted,installed:0});
+    const updates=persistUpdates(cfg,plan.updates,'update-'+randomUUID(),new Set());
+    const installed=updates.results.flatMap(r=>Object.values(r.targets)).filter(x=>['update','install'].includes(x)).length;
+    print({backup,after:updates.catalog,impacted:plan.impacted,installed,updates});
   }finally{fs.unlinkSync(lock)}
 }
 function run(){
   const maintenance=['digest','curate-plan','curate-apply'].includes(action);
-  const cfg=settings(o.config,maintenance||o['no-install']);
+  const standalone=['update-plan','update-apply'].includes(action);
+  if(!standalone&&(o.manual||o.full||o['install-missing'])||standalone&&o.from||o['install-missing']&&!o.name)fail(usage);
+  const cfg=settings(o.config,action==='digest'||o['no-install']);
+  if(standalone)return maintain(cfg);
   if(action==='digest'){
     const {db}=loadCatalog(cfg.root);
     return print({catalog:summary(db),groups:digestReview(db,o.query),withdrawals:db.withdrawals||[]});

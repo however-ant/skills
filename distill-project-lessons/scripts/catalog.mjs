@@ -40,12 +40,12 @@ export function search(db,query){
     }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,20);
   }
   return {
-    lessons:rank(db.lessons.filter(usable).map(({evidence,history,...l})=>({...l,...stats(l,evidence)})),l=>[l.id,l.activity,l.rule,l.context,...l.tags,...l.variants]),
+    lessons:rank(db.lessons.filter(usable).map(({evidence,history,...l})=>({...l,...stats(l,evidence)})),l=>[l.id,l.activity,l.rule,l.context,...(l.tags||[]),...(l.variants||[])]),
     prompts:rank(db.prompts.filter(p=>!p.retired&&!stale(p,db)).map(p=>({...p,stale:stale(p,db)})),p=>[p.id,p.activity,p.title,p.when,p.text,...p.lessonIds]),
     skills:rank(db.skills.filter(s=>!stale(s,db)).map(s=>({...s,stale:stale(s,db)})),s=>[s.id,s.name,s.displayName,s.purpose,s.when,s.description,...s.aliases,...s.tags,...s.lessonIds])
   };
 }
-function stats(l,rows){
+function stats(l,rows=[]){
   return {sources:unique(rows.map(e=>e.event)).length,projects:unique(rows.map(e=>e.project)).length,
     verifiedProjects:unique(rows.filter(e=>e.revision===l.revision&&['检查通过','用户确认','成品可见'].includes(e.status)).map(e=>e.project)).length};
 }
@@ -86,7 +86,7 @@ const idsOf=rows=>unique(rows.map(x=>x.id));
 const versions=rows=>Object.fromEntries(rows.map(l=>[l.id,l.revision]));
 function labels(x){return [x.name,x.displayName,...x.aliases].map(norm)}
 function bodyOf(text){return text.split('\n').slice(5).join('\n').trim()}
-function renderSkill(meta,rows,portable){
+export function renderSkill(meta,rows,portable){
   const rules=rows.map(l=>'- '+l.context+' · '+l.rule);
   const content=[meta.intro,rules.join('\n')].filter(Boolean).join('\n\n');
   if(!content||content.length>30000)fail('Empty or oversized skill.');
@@ -122,15 +122,15 @@ export function prepare(cfg,project,run,draft,refs,portable){
     const identity={scope:x.scope,context,project:x.scope==='project'?project:null,once:!!x.once,event:x.once?events[0]:null};
     const cause=review.rejected.get(i+1)||(x.detail?'仅保留为本次记录':'');
     const archived=db.lessons.some(l=>l.retired&&(!l.project||l.project===project)&&
-      [l.rule,...l.variants].some(r=>norm(r)===norm(rule)));
+      [l.rule,...(l.variants||[])].some(r=>norm(r)===norm(rule)));
     if(cause||archived||invalid(context+' '+rule)){
       const existingIds=x.detail?[]:db.lessons.filter(l=>usable(l)&&(!l.project||l.project===project)&&
-        (x.sameAs===l.id||x.revise===l.id||[l.rule,...l.variants].some(r=>norm(r)===norm(rule)))).map(l=>l.id);
+        (x.sameAs===l.id||x.revise===l.id||[l.rule,...(l.variants||[])].some(r=>norm(r)===norm(rule)))).map(l=>l.id);
       existingIds.forEach(k=>excluded.add(k));
       patch.held.push({number:i+1,existingIds,reason:cause||'已撤回或合并，禁止从旧记录重新启用'});resolved.push(null);continue;
     }
     const candidates=db.lessons.filter(l=>!l.retired&&boundary(l)===boundary(identity));
-    const exact=candidates.find(l=>[l.rule,...l.variants].some(v=>norm(v)===norm(rule)));
+    const exact=candidates.find(l=>[l.rule,...(l.variants||[])].some(v=>norm(v)===norm(rule)));
     const requested=x.sameAs||x.revise;
     if(x.sameAs&&x.revise)fail('Choose sameAs or revise.');
     let l=requested?byId(candidates,requested):exact;
@@ -158,15 +158,15 @@ export function prepare(cfg,project,run,draft,refs,portable){
     }else if(x.revise&&norm(rule)!==norm(l.rule)){
       if(!active||l.once||proposed.has(l.id))fail('无法修订此条经验，请单独核实。');
       patch.revisions.push({id:l.id,old:l.rule,rule,reason:text(x.reason,'reason')});
-      l.history.push({revision:l.revision,rule:l.rule,variants:l.variants});
+      (l.history??=[]).push({revision:l.revision,rule:l.rule,variants:l.variants});
       l.rule=rule;l.revision++;l.variants=[];l.active=true;
     }else if(!exact){
       text(x.reason,'sameAs reason');
-      l.variants=unique([...l.variants,rule]);
+      l.variants=unique([...(l.variants||[]),rule]);
     }
     if(activity&&!l.activity)l.activity=activity;
     l.active||=active;
-    l.tags=unique([...l.tags,...array(x.tags,'tags')]);
+    l.tags=unique([...(l.tags||[]),...array(x.tags,'tags')]);
     for(const ref of unique(x.refs)){
       const row=refs.get(ref),event=row.event||ref;
       if(!l.evidence.some(e=>e.event===event&&e.project===project&&e.revision===l.revision&&e.status===x.status))
@@ -249,7 +249,9 @@ export function prepare(cfg,project,run,draft,refs,portable){
       const display=prior.legacy||w.replace?newMeta.displayName:prior.displayName;
       meta.aliases=unique([...prior.aliases,...meta.aliases,name,prior.displayName,newMeta.displayName]).filter(a=>a!==meta.name&&a!==display);
       meta.tags=unique([...prior.tags,...meta.tags]);
+      if(prior.suspended&&!w.replace)fail('已暂停的技能需要重新核对说明及关联，使用 replace。');
       if(!prior.legacy&&!w.replace){
+        if(prior.reviewed)meta.reviewed=prior.reviewed;
         for(const k of ['type','displayName','description','when','purpose','intro'])meta[k]=prior[k];
         rows.unshift(...prior.lessonIds.map(id=>byId(db.lessons,id)));
       }
@@ -260,14 +262,7 @@ export function prepare(cfg,project,run,draft,refs,portable){
       fail('重复技能，请合并本次提案。');
     build(meta,all,prior,w.conflict?text(w.conflict,'conflict'):'');
   }
-  // Refresh all managed dependents, including those outside the current project.
-  for(const s of db.skills){
-    if(s.legacy||s.project&&s.project!==project||!stale(s,db)||generated.some(g=>g.identity.id===s.id))continue;
-    if(!s.lessonIds.some(id=>proposed.has(id))||s.lessonIds.some(id=>!usable(byId(db.lessons,id))))continue;
-    const {hash,version,...meta}=s;
-    build(meta,s.lessonIds.map(id=>byId(db.lessons,id)),s,'关联经验已修订，请检查完整技能。');
-    generated.at(-1).refresh=true;
-  }
+  // Library updates are evaluated at publication time, even without a new workflow.
   return {patch,generated,resolved,allowed,rowsFor};
 }
 

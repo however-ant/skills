@@ -1,0 +1,130 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {spawnSync} from 'node:child_process';
+import assert from 'node:assert/strict';
+import {digest} from '../scripts/settings.mjs';
+import {renderSkill} from '../scripts/catalog.mjs';
+
+const script=fileURLToPath(new URL('../scripts/library.mjs',import.meta.url));
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'skill-maintenance-'));
+const at=(...x)=>path.join(dir,...x);
+const read=p=>fs.readFileSync(p,'utf8'),get=p=>JSON.parse(read(p));
+const write=(p,data)=>{fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,typeof data==='string'?data:JSON.stringify(data));return p};
+const name='prepare-quizzes',library=at('library'),record=at('library','registry.json');
+const cfg={output_dir:library,auto_install:true,install_targets:{codex:true,claude:true},skill_paths:{codex:at('cx'),claude:at('cc')}};
+const config=write(at('config.json'),cfg);
+const state=at('library','skills',name,'state.json'),skill=at('library','skills',name,'SKILL.md');
+const cx=at('cx',name,'SKILL.md'),cc=at('cc',name,'SKILL.md');
+const id=i=>'L'+String(i).padStart(16,'0');
+const lessons=['一题一页。','核对图示。','标明题源。','计算考点频次。','仅本项目。','仅本次。','未验证。'].map((rule,i)=>({
+  id:id(i),activity:'整理练习卷',context:'自测资料',project:i===4?'abc':null,scope:i===4?'project':'task',rule,once:i===5,active:i!==6,
+  revision:1,tags:[],evidence:[{project:'test',event:'event'+i,status:'明确要求',revision:1}]}));
+const identity={name,id:'S1234567890abcdef',project:null,displayName:'自测练习',purpose:'排版与校验',description:'制作自测打印练习。',
+  when:'制作练习册',intro:'首先确认模板。',type:'prompt',aliases:[],tags:[],lessonIds:[id(0)],revisions:{[id(0)]:1}};
+const raw=renderSkill(identity,lessons.slice(0,1),s=>s);
+write(state,{identity,revision:0,hash:digest(raw),previous:[],source:'original'});
+for(const p of [skill,cx,cc])write(p,raw);
+write(record,{format:4,revision:1,lessons,prompts:[],skills:[identity]});
+function cli(args,bad=false){
+  const p=spawnSync(process.execPath,[script,...args,'--config',config],{timeout:30000,windowsHide:true,encoding:'utf8'});
+  if(bad){assert.notEqual(p.status,0);return p.stderr}
+  assert.equal(p.status,0,p.stderr||String(p.error));
+  return JSON.parse(p.stdout);
+}
+const plan=(...args)=>cli(['update-plan',...args]);
+const apply=(p,...args)=>cli(['update-apply',...args,'--expect',p.planId]);
+const run=(...args)=>apply(plan(...args),...args);
+const choose=(extra)=>['--decisions',write(at('choices.json'),[{name,reason:'按交付目标评估。',...extra}])];
+const options=choose({include:[id(1),id(2)],exclude:[id(3)]});
+assert.equal(cli(['search','--query','自测资料']).lessons.length,5);
+cfg.auto_update={on_lesson_added:false};write(config,cfg);
+assert.ok(plan().items[0].candidates.every(c=>!c.enabled));
+assert.match(cli(['update-plan',...options],true),/on_lesson_added/);
+cfg.auto_update={};write(config,cfg);
+const p=plan(...options);
+assert.deepEqual(p.items[0].candidates.map(x=>x.id),[id(1),id(2),id(3)]);
+assert.equal(read(cx),raw);assert.equal(get(state).revision,0);
+write(cc,'manual');
+assert.match(cli(['update-apply',...options,'--expect',p.planId],true),/重新预览/);
+const sync=run(...options);
+assert.equal(sync.results[0].targets.claude,'protected');
+for(const file of ['当前可用经验.md','个人偏好.md','精华提示词库.md','经验库.md'])assert.ok(fs.existsSync(at('library',file)));
+assert.equal(read(cc),'manual');assert.equal(read(cx),read(skill));assert.equal(get(state).revision,1);
+assert.match(read(skill),/核对图示/);assert.doesNotMatch(read(skill),/考点频次/);
+assert.equal(get(state).source,'original');assert.equal(read(sync.results[0].backups[0]),raw);
+assert.deepEqual(plan().items[0].pending,[]);
+const rev=get(record).revision;run(...options);assert.equal(get(record).revision,rev);
+for(const i of [4,5,6])assert.match(cli(['update-plan',...choose({include:[id(i)]})],true),/越界/);
+assert.match(cli(['update-plan',...choose({intro:'test@example.org'})],true),/隐私/);
+console.log('OK infer old activity, select portable rules, exclude unrelated work, stale plan, backup and manual copy protection');
+
+const alter=fn=>{const db=get(record);fn(db);db.revision++;write(record,db)};
+alter(db=>{db.lessons[1].rule='核对图示上下标。';db.lessons[1].revision++;db.lessons[3].revision++});
+write(cc,raw);
+cfg.auto_update={on_lesson_modified:false};write(config,cfg);
+assert.equal(run().results[0].action,'blocked');assert.equal(get(state).revision,1);
+cfg.auto_update={sync_installed_skills:false};write(config,cfg);
+run();assert.equal(get(state).revision,2);assert.doesNotMatch(read(cx),/上下标/);
+assert.deepEqual(plan().items[0].pending,[id(3)]);
+cfg.auto_update={};write(config,cfg);
+run('--no-install');assert.equal(read(cc),raw);
+run();assert.equal(read(cc),read(skill));assert.equal(read(cx),read(skill));
+const change=write(at('merge.json'),{reason:'合并两条核验要求',retire:[id(1),id(2)],groups:[{
+  activity:'整理练习卷',rules:[{from:[id(1),id(2)],context:'交付',rule:'逐项校对题源和图示。'}]}]});
+cfg.auto_update={on_lesson_merged:false};write(config,cfg);
+assert.match(cli(['curate-plan','--from',change]).updates.items[0].blocked.join(''),/on_lesson_merged/);
+cfg.auto_update={};write(config,cfg);
+const first=cli(['curate-plan','--from',change]);
+const merged=first.added[0].id;
+assert.equal(first.updates.items[0].merged.length,2);
+const args=['--from',change,...choose({include:[merged]})];
+const ready=cli(['curate-plan',...args]);
+const saved=cli(['curate-apply',...args,'--expect',ready.planId]);
+assert.equal(saved.installed,2);assert.equal(saved.after.staleSkills.length,0);
+assert.equal(get(state).revision,3);assert.deepEqual(get(state).identity.lessonIds,[id(0),merged]);
+for(const f of [cx,cc,skill]){assert.match(read(f),/逐项校对/);assert.doesNotMatch(read(f),/上下标/)}
+console.log('OK revision and merge events, independent toggles, no-install and catch-up on both clients');
+const retire=(ids)=>{
+  const f=write(at('retire.json'),{reason:'撤销旧要求',retire:ids,groups:[]});
+  const p=cli(['curate-plan','--from',f]);return cli(['curate-apply','--from',f,'--expect',p.planId]);
+};
+cfg.auto_update={on_lesson_retired:false};write(config,cfg);
+const off=write(at('retired-off.json'),{reason:'取消',retire:[merged],groups:[]});
+assert.match(cli(['curate-plan','--from',off]).updates.items[0].blocked.join(''),/on_lesson_retired/);
+cfg.auto_update={};write(config,cfg);
+retire([merged]);
+assert.doesNotMatch(read(skill),/逐项校对/);assert.equal(read(cx),read(skill));
+retire([id(0)]);
+assert.equal(get(state).identity.suspended,true);assert.match(read(cc),/暂停/);assert.doesNotMatch(read(cx),/一题一页/);
+assert.deepEqual(cli(['list']).catalog.staleSkills,[name]);
+assert.equal(run().results[0].action,'unchanged');
+const restore=choose({description:'统计练习题分布。',intro:'检查题目是否齐全。',include:[id(3)]});
+run(...restore);assert.match(read(cc),/考点频次/);
+cfg.auto_update={enabled:false};write(config,cfg);
+assert.equal(run().results[0].action,'blocked');
+cfg.auto_update={on_lesson_added:'off'};write(config,cfg);assert.match(cli(['list'],true),/布尔/);
+console.log('OK retirement, safe pause, explicit resumption, config validation and idempotence');
+
+cfg.auto_update={protect_manual_changes:false};
+write(config,cfg);
+write(cc,'Edited elsewhere');
+const conflict=plan();
+assert.equal(conflict.items[0].targets.claude.action,'needs-approval');
+apply(conflict);assert.equal(read(cc),'Edited elsewhere');
+const accepted=apply(plan(),'--approve','claude:'+name);
+assert.equal(accepted.results[0].targets.claude,'approved-update');
+assert.equal(read(cc),read(skill));
+cfg.skill_paths.claude=at('cc-new');
+write(config,cfg);
+const blank=at('cc-new',name,'SKILL.md');
+run();assert.ok(!fs.existsSync(blank));
+run('--install-missing','--name',name);
+assert.equal(read(blank),read(skill));
+const old=get(state);delete old.identity;write(state,old);
+assert.equal(plan().items[0].legacy,true);
+run(...choose({adopt:true,description:'统计练习题分布。',intro:'先检查原件。',include:[id(3)]}));
+assert.equal(plan().items[0].legacy,false);
+assert.equal(get(state).identity.name,name);
+console.log('OK explicit approval, deliberate install into an empty target and migration without original project');

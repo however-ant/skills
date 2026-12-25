@@ -57,6 +57,7 @@ export function settings(config,noInstall=false){
   // A repository template can never opt a user into a write destination.
   defaults.output_dir=''; defaults.auto_install=false;
   defaults.install_targets={codex:false,claude:false}; defaults.skill_paths={codex:'',claude:''};
+  defaults.auto_update={"enabled":true,"on_lesson_added":true,"on_lesson_modified":true,"on_lesson_retired":true,"on_lesson_merged":true,"sync_installed_skills":true,"protect_manual_changes":true};
   const exists=!!stat(file);
   if(config&&!exists)fail('找不到指定的配置文件。');
   const raw=exists?readJSON(file):{};
@@ -66,7 +67,9 @@ export function settings(config,noInstall=false){
     object(cfg[k],k,platforms);
     cfg[k]={...defaults[k],...cfg[k]};
   }
-  for(const v of [cfg.auto_install,cfg.generate_multiple_skills,...Object.values(cfg.install_targets)])
+  object(cfg.auto_update,'auto_update',Object.keys(defaults.auto_update));
+  cfg.auto_update={...defaults.auto_update,...cfg.auto_update};
+  for(const v of [...Object.values(cfg.auto_update),cfg.auto_install,cfg.generate_multiple_skills,...Object.values(cfg.install_targets)])
     if(typeof v!=='boolean')fail('开关必须填写布尔值 true 或 false。');
   if(!['ask','skip'].includes(cfg.on_conflict))fail('on_conflict 只支持 ask 或 skip。');
   const root=cfg.output_dir===''?path.join(os.homedir(),'.distill-project-lessons','library'):absolute(cfg.output_dir);
@@ -92,7 +95,7 @@ export function settings(config,noInstall=false){
       targets[platform]=target;
     }catch(e){skipped[platform]=e.message}
   }
-  return {root,config:exists?file:null,multiple:cfg.generate_multiple_skills,conflict:cfg.on_conflict,targets,skipped};
+  return {root,auto_update:cfg.auto_update,config:exists?file:null,multiple:cfg.generate_multiple_skills,conflict:cfg.on_conflict,targets,skipped};
 }
 export function current(root,name){
   const dir=path.join(root,'skills',skillName(name));

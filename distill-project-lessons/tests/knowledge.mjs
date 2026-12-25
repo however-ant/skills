@@ -130,7 +130,7 @@ const localId=db().lessons.find(x=>x.rule.includes('宝石')).id;
 assert.match(render(b,{...duplicate,workflows:[{...skill,include:[localId]}]},true),/其他项目/);
 const change={...duplicate,workflows:[],prompts:[],lessons:[lesson(b,q,{revise:id,rule:'保留原话，避免模板化表达或无依据的结论。',reason:'增加结论核对'})]};
 const d=render(b,change),p=plan(d);
-assert.ok(p.conflicts.includes('lesson:'+id));assert.equal(p.skills.length,2);
+assert.ok(p.conflicts.includes('lesson:'+id));assert.equal(p.updates.items.filter(e=>e.action==='update').length,2);
 assert.match(cli('library',['apply','--from',d,'--expect',p.planId],true),/明确确认/);
 assert.equal(db().lessons.find(x=>x.id===id).revision,1);
 const result=apply(d,p,...p.conflicts.flatMap(x=>['--approve',x]));

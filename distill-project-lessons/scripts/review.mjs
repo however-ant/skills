@@ -44,7 +44,7 @@ export function adjudicate(draft,refs){
   return {activity,rejected,changes:review.changes||[]};
 }
 export const usable=l=>!!l?.active&&!l.once&&!l.retired;
-export const outdated=(x,db)=>withdrawn(db,x.activity,[x.description,x.intro,x.text,x.check,x.except,x.when,x.title].join(' '))||x.lessonIds.some(id=>{
+export const outdated=(x,db)=>!!x.suspended||withdrawn(db,x.activity,[x.description,x.intro,x.text,x.check,x.except,x.when,x.title].join(' '))||x.lessonIds.some(id=>{
   const l=db.lessons.find(y=>y.id===id);
   return !usable(l)||l.revision!==x.revisions[id];
 });

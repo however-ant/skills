@@ -36,7 +36,7 @@ node --version
 2. Start a new chat. Search for `distill-project-lessons` with `$` or use `/skills` if supported. Restart the client if the list has not refreshed. Check the file extension, folder structure and the `name` and `description` fields. For a disabled skill, check the skill manager or look for `enabled = false` in a matching `[[skills.config]]` entry in the active `config.toml`. Only change the matching entry as needed.
 3. If the skill is still missing, verify the client version, user account and actual search paths. Move the folder to a supported location and retest. If listed but never selected automatically, invoke the skill explicitly as shown in section 2. If the skill starts and a script fails, check Node.js and the scripts folder.
 
-`skill_paths.codex` in `config.json` only sets the destination for **future generated skills**. It has no effect on discovery or automatic selection of this tool.
+`skill_paths.codex` in `config.json` sets the installation and sync destination for generated skills. It has no effect on discovery or automatic selection of this tool.
 
 **Check the folder layout.** You should see the entry file as soon as you open `distill-project-lessons`. Extra levels such as `skills-main` or a second nested folder with the same name may prevent discovery.
 
@@ -93,7 +93,7 @@ $distill-project-lessons Read only my existing library. Show up to five reusable
 $distill-project-lessons I dropped the previous ordering requirement for exam booklets. Preview which rules, replacement text, prompts and skills would change. After I confirm, back up and update the library only.
 ```
 
-Older entries may have no activity label. The assistant checks the matching rules and keywords too. Specify which clause to withdraw so compatible requirements survive. A library correction leaves any installed copies in place. If the library is gone too, recovery depends on backups or remaining exports and material you can provide.
+Older entries may have no activity label. The assistant checks the matching rules and keywords too. Specify which clause to withdraw so compatible requirements survive. A library-only request leaves existing copies in place. See section 4 to enable client updates. If the library is gone too, recovery depends on backups or remaining exports and material you can provide.
 
 ### Review a workspace with several projects
 
@@ -156,7 +156,16 @@ An automatically discovered single-folder project shares its archive with a dire
     "claude": ""
   },
   "on_conflict": "ask",
-  "generate_multiple_skills": true
+  "generate_multiple_skills": true,
+  "auto_update": {
+    "enabled": true,
+    "on_lesson_added": true,
+    "on_lesson_modified": true,
+    "on_lesson_retired": true,
+    "on_lesson_merged": true,
+    "sync_installed_skills": true,
+    "protect_manual_changes": true
+  }
 }
 ```
 
@@ -186,7 +195,16 @@ Each app needs three things. Turn on the master switch, turn on the app, and ent
     "claude": ""
   },
   "on_conflict": "ask",
-  "generate_multiple_skills": true
+  "generate_multiple_skills": true,
+  "auto_update": {
+    "enabled": true,
+    "on_lesson_added": true,
+    "on_lesson_modified": true,
+    "on_lesson_retired": true,
+    "on_lesson_merged": true,
+    "sync_installed_skills": true,
+    "protect_manual_changes": true
+  }
 }
 ```
 
@@ -199,6 +217,38 @@ Each app needs three things. Turn on the master switch, turn on the app, and ent
 **Project limits apply first.** A skill that uses any project-only lesson stays in the library. Its receipt shows `local-only` for enabled clients. To use it in that project, check the content and copy the skill folder only to that project's `.agents/skills/` or `.claude/skills/`. One-off constraints cannot enter skills.
 
 **Verify the saved settings.** Repeat the first chat message in section 2. With Codex alone enabled, `targets` should contain only `codex` with your chosen path. With defaults, `targets` is `{}`. A `null` value for `config` means no personal file was loaded. Look at `skipped` for the reasons an app was excluded.
+
+### Will existing skills follow changes to my lessons?
+
+**Checks run during reviews, library curation and explicit reassessment.** No background service is installed. Saving a config, editing notes or deleting a chat does not publish anything. v4.2 accepts older configurations. An omitted `auto_update` block uses the defaults above. To turn off automatic maintenance, add `"auto_update": {"enabled": false}` at the top level of your personal configuration.
+
+| Option under `auto_update` | Default behavior when enabled |
+| --- | --- |
+| `enabled` | Check existing library skills for outdated dependencies and missing rules during a review or curation. Read-only checks and explicit manual reassessment remain possible when disabled. |
+| `on_lesson_added` | Find candidates, including lessons for the same activity. The assistant selects relevant ones and excludes unrelated suggestions. |
+| `on_lesson_modified` | Rebuild the skills referencing a lesson after its revision is approved. |
+| `on_lesson_retired` | Drop withdrawn dependencies. A skill without usable rules displays a pause notice. |
+| `on_lesson_merged` | Follow the source links of a consolidation and let the assistant evaluate replacement rules. |
+| `sync_installed_skills` | Update recognized copies on enabled clients. Turn it off to keep installed copies unchanged. |
+| `protect_manual_changes` | Skip edited or unknown client copies during maintenance. Even with this off, overwriting one requires individual approval in ask mode. |
+
+**Which switches control installation and updates?** A platform write still requires `auto_install`, its `install_targets` switch and its explicit `skill_paths` value. Updating existing copies also requires automatic updates and sync. Enable Codex alone to leave Claude Code untouched. The library can update even with both clients off. Disabled targets, edited copies and other computers may retain old rules. Check the results. To install a missing copy of an older skill, ask for it by name.
+
+### Three messages for upgrading an existing skill
+
+```text
+$distill-project-lessons Reassess all generated skills using only the current library. Preview missing, changed, retired and uncertain requirements. Do not write files or collect chats.
+```
+
+```text
+$distill-project-lessons Update format-exam-booklets using applicable requirements for printable self-test papers. Keep the command name. Update the library only. Skip client installation and sync.
+```
+
+```text
+$distill-project-lessons Sync format-exam-booklets to both configured clients. Install this skill if missing. Preserve manual edits. Report the versions and backups.
+```
+
+In Claude Code, start the message with `/distill-project-lessons`. Original projects and transcripts are optional. Generated client copies carry only `SKILL.md`. Keep IDs, decisions and backups in the private library.
 
 ## 5　Know which files affect future work
 
@@ -225,7 +275,7 @@ library/
 | Location | What it contains | What changes do |
 | --- | --- | --- |
 | Installed `distill-project-lessons/` | The review tool. `SKILL.md` gives instructions, `scripts/` handles files, and `references/` holds guides. | Preserve your personal config when updating. Edit `config.json` for preferences. |
-| `当前可用经验.md` | Start here. Up to five points and one prompt per activity, with project limits marked. | Refreshed after a successful v4.1 archive or an approved library update. Other valid items remain in the full lists. |
+| `当前可用经验.md` | Start here. Up to five points and one prompt per activity, with project limits marked. | Refreshed after a successful v4.2 archive or an approved library update. Other valid items remain in the full lists. |
 | `索引.md` | The index with review titles, project groups and current skill versions. | Rebuilt on archive. Keep personal notes elsewhere. |
 | `个人偏好.md`, `经验库.md`, `精华提示词库.md` | Current preferences, scoped lessons and reusable prompts. | Automatically generated. Share only selected, reviewed excerpts and honor project limits. |
 | `registry.json` | IDs, revisions, evidence and relationships for lessons, prompts and skills. | Private. Do not edit or install it. A generated skill can run independently. |
@@ -243,7 +293,7 @@ Index dates use UTC. Two projects with the same name at different paths have sep
 A single review still combines evidence from related chats. **Use one current list by activity.** There is no need for an extra combined report or periodic rescans of old projects. Historical snapshots can contain withdrawn advice. Upgrading leaves existing libraries and files untouched.
 
 - The read-only `digest` prioritizes transferable rules, then the number of distinct projects supporting the current revision. It shows up to five lessons and favors a portable prompt covering more of them.
-- The assistant previews changes with `curate-plan`. After approval, `curate-apply` checks the version, backs up the existing registry and generated pages to `backups/curation-…/` and refreshes the index and views. Changes to the library require a fresh preview. Client copies and historical snapshots stay in place.
+- The assistant previews changes with `curate-plan`. After approval, `curate-apply` checks the version, backs up the existing registry and generated pages to `backups/curation-…/` and refreshes the index and views. Changes to the library require a fresh preview. Historical snapshots stay in place. Section 4 describes which generated skills and client copies are updated.
 - Back up the entire library, including `registry.json` and `skills/`. Deleting a chat leaves previously archived quotes in the private library.
 
 ## 6　Reuse a lesson in a new project
@@ -438,8 +488,19 @@ A client can list a skill and still miss it during automatic selection. Invoke `
 Suppose a lab-report skill and a course-report skill both use “keep the first person.” Later you want impersonal prose in lab reports. Check the scope first. If the change is limited to lab reports, record that condition and adjust only the lab skill's links. If both kinds of report should change, revise the shared lesson.
 
 1. The assistant drafts against the current registry. The scripts verify references, applicability and revisions. `plan` shows the old and new rules, affected skills and client differences.
-2. Approving a lesson revision and approving a full skill replacement are separate decisions. An unapproved replacement leaves the previous version in place. Review other projects' private skills within those projects. Rework prompts that reference outdated rules.
+2. Approved lesson revisions update managed dependencies according to the configuration. An explicitly proposed full replacement needs separate approval. Project-scoped skills only update inside the library. Rework prompts that reference outdated rules.
 3. `apply` verifies the plan, archives the review and backs up replacements. `staleSkills` and `stalePrompts` flag changed lesson dependencies. `syncStatus` compares a client copy with the library file. Even a `synced` file can still rely on an outdated lesson.
+
+**Why are there five exam lessons but only three in the old skill?**
+
+Suppose `format-exam-booklets` already uses paper order, pagination and sample layout. Two more rules cover original sources and checking diagrams and solutions. The first three still apply, so checking their IDs alone misses both additions. The tool now checks two things.
+
+1. **Validity.** Compare linked IDs and revisions for edits, merges and withdrawals. Refresh approved revisions and remove withdrawn dependencies. If none survive, keep the folder and replace the instructions with a pause notice. Check the introduction and active rules before resuming.
+2. **Coverage.** Find candidates through prior links, activities, tags, context and merge sources. The assistant can add source and proofing checks while leaving topic frequency analysis to a different task. Exclusions are versioned. Older skills can inherit an activity from existing dependencies. A legacy skill with no identity needs a review of its original text before binding.
+
+The assistant previews with `update-plan` and submits the same plan with `update-apply`. Changes to the plan, library or target files invalidate the preview. This example moves from 1.0 to 1.1. A second pass with the same content leaves the version unchanged. Reviews and curation run the same checks. Scripts surface new candidates. The assistant decides what belongs in the skill.
+
+**Read the result.** `coverage.unreviewed` lists candidates, `staleSkills` identifies outdated or suspended skills and `syncStatus` compares actual copies. Unsynced client files may still be active. Check `backups/update-…/` or the publication receipt for backup paths. Keep the library file and matching state together when recovering.
 
 **Ask the assistant to explain a particular decision.**
 
@@ -447,4 +508,4 @@ Suppose a lab-report skill and a course-report skill both use “keep the first 
 $distill-project-lessons Inspect the library for report-writing lessons in read-only mode. Show the rules, scope, evidence and linked skills. Explain which variants were combined, kept separate or left in conflict. Distinguish recorded reasons from your inferences. Do not collect history, edit files or install anything.
 ```
 
-**Follow the implementation.** For decisions and library maintenance see the [review schema](review.md), [review.mjs](../scripts/review.mjs) and [regression tests](../tests/review.mjs). See [history.mjs](../scripts/history.mjs), [routing.mjs](../scripts/routing.mjs) and [split.mjs](../scripts/split.mjs) for session selection and grouping. [catalog.mjs](../scripts/catalog.mjs) handles identity and comparison. [render.mjs](../scripts/render.mjs) and [library.mjs](../scripts/library.mjs) handle export and publication. The [synthetic tests](../tests/knowledge.mjs) exercise the key behaviors.
+**Follow the implementation.** See [maintenance instructions](updates.md), [reconcile.mjs](../scripts/reconcile.mjs) and [sync tests](../tests/reconcile.mjs) for reassessment. For decisions and library maintenance see the [review schema](review.md), [review.mjs](../scripts/review.mjs) and [regression tests](../tests/review.mjs). See [history.mjs](../scripts/history.mjs), [routing.mjs](../scripts/routing.mjs) and [split.mjs](../scripts/split.mjs) for session selection and grouping. [catalog.mjs](../scripts/catalog.mjs) handles identity and comparison. [render.mjs](../scripts/render.mjs) and [library.mjs](../scripts/library.mjs) handle export and publication. The [synthetic tests](../tests/knowledge.mjs) exercise the key behaviors.

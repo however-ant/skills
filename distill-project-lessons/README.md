@@ -4,9 +4,9 @@
 
 [设计与实现 · 八个常见问题](references/usage.md#8-设计与实现)　|　[Design and implementation · Eight questions](references/usage.en.md#8-design-and-implementation)
 
-v4.1 按实际项目拆分混合对话，合并多次会话，优先提炼个人偏好、项目约束和精华提示词。第一次使用可以保留全部默认值。**默认归档，自动安装关闭。**
+v4.2 按实际项目拆分混合对话，合并多次会话，优先提炼个人偏好、项目约束和精华提示词。第一次使用可以保留全部默认值。**默认归档，自动安装关闭。**
 
-v4.1 groups sessions by project, splits mixed conversations, and distills personal preferences, scoped constraints, prompts and optional skills. **Archiving is on by default. Automatic installation is off.** You can run your first review without creating a config file.
+v4.2 groups sessions by project, splits mixed conversations, and distills personal preferences, scoped constraints, prompts and optional skills. **Archiving is on by default. Automatic installation is off.** You can run your first review without creating a config file.
 
 ## 从 GitHub 开始 · Start from GitHub
 
@@ -42,6 +42,17 @@ $distill-project-lessons 只查询个人写作偏好和报告提示词，不采�
 
 临时要求归入项目约束并标为仅限本次。注册表自动维护 ID、别名、范围和关联。项目专属技能不会全局安装。  
 One-off requirements stay within the original project and task. A private registry tracks IDs, aliases, scope and dependencies. Project-specific skills stay out of global installations.
+
+## 更新旧技能 · Maintain existing skills
+
+利用现有库检查遗漏，按修订和撤回更新受管内容。默认开启本地维护，平台安装默认关闭。不会后台运行，配置方法见中英文手册第 4 节，升级示例见第 8.8 节。
+
+Check for missing rules, revisions and retirements using the existing library. Local maintenance is on by default. Client installation is off. Checks run on invocation. See sections 4 and 8.8 of either guide.
+
+```text
+$distill-project-lessons 只用现有经验库重新评估旧技能，更新适用规则，按配置同步已安装副本，保留手改内容。
+/distill-project-lessons Reassess existing skills from the library. Update applicable rules and sync configured copies while preserving manual edits.
+```
 
 ## 文件放在哪里 · Where the files live
 

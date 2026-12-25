@@ -10,5 +10,14 @@
     "claude": ""
   },
   "on_conflict": "ask",
-  "generate_multiple_skills": true
+  "generate_multiple_skills": true,
+  "auto_update": {
+    "enabled": true,
+    "on_lesson_added": true,
+    "on_lesson_modified": true,
+    "on_lesson_retired": true,
+    "on_lesson_merged": true,
+    "sync_installed_skills": true,
+    "protect_manual_changes": true
+  }
 }
