@@ -123,6 +123,38 @@ $distill-project-lessons 复盘整个工作区，包含子项目。把同一项�
 
 ## 3　配置文件该改哪一份
 
+### 改过开关却没有生效，先做一次只读诊断
+
+```text
+$distill-project-lessons 只检查安装和配置。告诉我实际入口、配置文件、是否有同名副本、两个平台的安装状态和当前经验库。若出现配置错误或切换到了空库，指出原因。不要改动文件。
+```
+
+也可以在当前技能文件夹中开终端执行 `node scripts/library.mjs doctor`。这条命令只检查，不写配置、创建目标或移动经验库。先看 `activeEntry` 和 `configPath`。`source` 为 `beside-skill` 时读取入口旁的配置，`defaults` 表示没有个人文件，`explicit` 表示本次指定了外部文件。
+
+**一个常见的 Windows 例子**。假设客户端确实加载了 `.codex/skills` 里的版本。
+
+| 位置或现象 | 应怎样处理 |
+| --- | --- |
+| `.codex/distill-project-lessons/config.json` | 少了一层 `skills`。这个副本里的 true 不会改变实际运行的脚本。 |
+| `.codex/skills/distill-project-lessons/config.json` | 本例应编辑这一份。备份后只迁入确认过的个人设置。 |
+| `skill_paths.codex` 只填到 `.codex` | 填到 `C:/Users/Alex/.codex/skills`。不要继续加技能名或 `SKILL.md`。使用自己的实际绝对路径。 |
+| `JSON 格式错误` | 按提示的行列检查。[JSON 路径里的反斜杠要转义](https://www.rfc-editor.org/rfc/rfc8259#section-7)，建议统一用正斜杠。开关用小写布尔值，避免重复字段。 |
+| 路径经过目录联接或符号链接 | 先核实物理路径。若桌面 code 实际指向 `D:/code`，可填 `D:/code/AI-Library`，从原桌面入口仍能打开。 |
+| `INVALID_TARGET` | 找到对应平台，核查层级、绝对路径、写权限以及和另一端、经验库是否重叠。无效目标会跳过，不会依照猜测的目录安装。 |
+
+`copies` 会列出找到的副本及各自的配置。`MISPLACED_COPY` 表示层级可疑，`POSSIBLE_DUPLICATE` 表示同一工具可能有重复安装，`OTHER_CLIENT_COPY` 可能是另一个客户端的正常安装。`warnings` 和 `errors` 需分别看。`ok=true` 只表示没有阻断性的配置错误。出现无效配置或启用的目标无效时，doctor 退出码为 2。普通清单、预览和提交也会通过 `notices` 提醒。
+
+检查范围包括常用个人根目录、当前技能附近、指定的客户端主目录及技能父目录直接子文件夹的入口文件头。文件夹改名后仍可能按 `name` 匹配。检查不扫描整个磁盘，不推断激活顺序，不填安装路径，也不删除任何副本。实际由宿主加载哪一份，仍需对照客户端技能列表。[官方说明](https://learn.chatgpt.com/docs/build-skills)和[社区排查示例](https://github.com/openai/codex/issues/28505)可供核对。
+
+如果下载目录也有一份，可以额外指定它。`--check-copy` 只做比较，只有 `--config` 会改变本次读取的配置。
+
+```sh
+node scripts/library.mjs doctor --check-copy "D:/Downloads/distill-project-lessons"
+node scripts/library.mjs doctor --config "D:/Private/lessons.json"
+```
+
+### 个人配置文件
+
 | 问题 | 答案 |
 | --- | --- |
 | GitHub 下载包里只有 `config.example.json`，缺文件吗？ | 这是正常的。保留模板原样。没有个人配置时，工具采用默认值。 |
@@ -171,7 +203,7 @@ $distill-project-lessons 复盘整个工作区，包含子项目。把同一项�
 
 ## 4　选择新技能要安装到哪里
 
-每个平台都需要同时满足三个条件。总开关开启、这个平台开启、使用者填写了有效的技能父目录。程序不会探测或自动补全安装路径。若本次明确说了「不要安装」，该次运行跳过两个平台，不改个人配置。
+每个平台都需要同时满足三个条件。总开关开启、这个平台开启、使用者填写了有效的技能父目录。同名副本检测只负责提醒，安装位置始终由你填写。若本次明确说了「不要安装」，该次运行跳过两个平台，不改个人配置。
 
 | 希望得到的结果 | auto_install | install_targets.codex | install_targets.claude | 手填 skill_paths |
 | --- | --- | --- | --- | --- |
@@ -286,6 +318,17 @@ library/
 
 索引中的时间采用 UTC，名称相同、路径不同的项目会分开归档。换 `output_dir` 只改变以后访问的库，不会迁移旧资料。确实要搬迁时，先停下正在执行的复盘，备份并复制整个经验库，修改路径并验证索引和版本后再处理原件。
 
+### 换了目录，为什么经验不见了？
+
+`MIGRATION_NEEDED` 表示另一个位置有旧资料，当前目录缺少注册表或只有空注册表。`counts` 统计注册表记录总数，含历史项，当前有效数请看 list。`LIBRARY_SWITCH` 表示检测到两个已有资料的目录。两种提示都不会自动迁移、删除或合并。若两个库都在使用，先核对内容，切勿整库覆盖。
+
+1. 先看 `library.dir` 和 `library.state`，核实原库位置。可以运行 `node scripts/library.mjs doctor --previous-library "D:/Private/Old-Library"`。即使没有上一次记录，也可这样指明旧库。
+2. 停止正在写库的任务，备份旧配置和完整库。将整个库的内容复制到独立、私密、空的目标目录。包括 `registry.json`、`projects`、`skills`、`backups` 和所有清单。让注册表直接位于 `output_dir` 下。不要只复制首页。
+3. 核对文件数和内容摘要。修改生效配置的 `output_dir`，用 doctor、list 和 inspect 检查经验数、技能版本与来源。历史回执中的路径是当时的位置。确认无误后把旧库或多余的副本移到技能搜索范围外的备份目录。
+4. 如需补装旧技能，用第 4 节的点名补装示例，再核对平台副本和客户端列表。
+
+正常使用内置配置或入口旁的个人配置时，成功提交后会在该工具目录的 `.last-library.local.json` 记住上次使用的库。诊断结合此记录、默认库和指定的旧路径发出提醒。外部配置不写入这份记录。检查本身不创建记录。重装工具或此前未写入时，旧路径可能不可知。个人配置、位置记录和库内容都不要公开。
+
 ### 是否要保留“合并复盘”？
 
 一次复盘仍会合并同项目多次会话的证据。**平时只维护一份按任务更新的当前清单**，无需再做一份合并复盘，也不必定期重扫旧项目。历史快照仅用于追溯，可能包含后来被撤回的要求。v4.2 升级不会改写旧库或删除旧文件。
@@ -340,9 +383,10 @@ v4 将经验区分为个人通用、任务类型、领域、技术栈、项目�
 | 本地有报告，平台没安装 | 查发布记录、总开关、平台开关、绝对路径与写入权限。仅生成暂存结果或预览时不会安装。 |
 | 想升级 GitHub 下载的工具 | 先备份生效目录和个人配置，下载新版后更新工具文件，保留自己的 config.json，再检查实际配置。下载新版不会自动替换安装副本。 |
 
-**可选的只读检查。** 在含 `SKILL.md` 的目录打开终端，运行以下命令。两个命令分别查看设置和检索已有内容，不会复盘或安装。
+**可选的只读检查。** 在含 `SKILL.md` 的目录打开终端，运行以下命令。这些命令诊断配置、列出实际状态和检索已有内容，不会复盘或安装。
 
 ```sh
+node scripts/library.mjs doctor
 node scripts/library.mjs list
 node scripts/library.mjs search --query "报告"
 ```
@@ -506,4 +550,4 @@ description: 撰写或润色个人报告时，沿用提供的模板和写作样�
 $distill-project-lessons 只读检查“报告写作”相关经验。列出原规则、适用范围、证据和关联技能。说明哪些表述被合并、哪些分开保留、哪些仍有冲突。区分已记录的理由和你的推断。不要重新采集、修改或安装。
 ```
 
-**查实现。** 旧技能更新见 [升级流程](updates.md)、[reconcile.mjs](../scripts/reconcile.mjs) 和 [同步测试](../tests/reconcile.mjs)。 最终要求判断和库内整理见 [整理说明](review.md)、[review.mjs](../scripts/review.mjs) 和 [回归测试](../tests/review.mjs)。 会话筛选与归属见 [history.mjs](../scripts/history.mjs)、[routing.mjs](../scripts/routing.mjs)、[split.mjs](../scripts/split.mjs)。编号与查重见 [catalog.mjs](../scripts/catalog.mjs)。导出和写入见 [render.mjs](../scripts/render.mjs)、[library.mjs](../scripts/library.mjs)。[模拟测试](../tests/knowledge.mjs) 可用于核对示例中的关键行为。
+**查实现。** 诊断见 [diagnostics.mjs](../scripts/diagnostics.mjs)、[检查流程](diagnostics.md)和[诊断测试](../tests/diagnostics.mjs)。 旧技能更新见 [升级流程](updates.md)、[reconcile.mjs](../scripts/reconcile.mjs) 和 [同步测试](../tests/reconcile.mjs)。 最终要求判断和库内整理见 [整理说明](review.md)、[review.mjs](../scripts/review.mjs) 和 [回归测试](../tests/review.mjs)。 会话筛选与归属见 [history.mjs](../scripts/history.mjs)、[routing.mjs](../scripts/routing.mjs)、[split.mjs](../scripts/split.mjs)。编号与查重见 [catalog.mjs](../scripts/catalog.mjs)。导出和写入见 [render.mjs](../scripts/render.mjs)、[library.mjs](../scripts/library.mjs)。[模拟测试](../tests/knowledge.mjs) 可用于核对示例中的关键行为。

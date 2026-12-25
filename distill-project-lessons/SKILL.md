@@ -1,6 +1,6 @@
 ---
 name: distill-project-lessons
-description: 按最终要求提炼可复用经验，依据现有经验库重评旧技能、更新关联并按配置同步 Codex 和 Claude Code 副本，支持仅整理本地经验库或查找多次 Codex 历史会话，按实际项目拆分混合工作区，可选合并 Claude Code 记录。复盘用户纠偏、个人偏好和技术经验，提炼跨 AI 提示词，检索经验、合并重复规则并按场景生成或更新技能。用于项目复盘、提取提示词、整理协作经验或查询经验库。普通开发无需触发。
+description: 诊断重复安装、配置、路径和经验库切换，按最终要求提炼可复用经验，依据现有经验库重评旧技能、更新关联并按配置同步 Codex 和 Claude Code 副本，支持仅整理本地经验库或查找多次 Codex 历史会话，按实际项目拆分混合工作区，可选合并 Claude Code 记录。复盘用户纠偏、个人偏好和技术经验，提炼跨 AI 提示词，检索经验、合并重复规则并按场景生成或更新技能。用于项目复盘、提取提示词、整理协作经验或查询经验库。普通开发无需触发。
 ---
 
 # 项目复盘与提示词提炼
@@ -9,13 +9,13 @@ description: 按最终要求提炼可复用经验，依据现有经验库重评�
 
 ## 先确认运行方式
 
-- 如果只问用法、配置或输出位置，阅读 [使用说明](references/usage.md) 后回答。若只要求核对当前生效配置或查看经验库，运行 `node "S/scripts/library.mjs" list`，按需读取指定条目。以上场景不要启动复盘或安装。
+- 如果只问用法、配置或输出位置，阅读 [使用说明](references/usage.md) 后回答。若要求核对配置、检查重复安装、诊断未生效或迁移经验库，先读 [配置诊断和迁移](references/diagnostics.md)，执行 `node "S/scripts/library.mjs" doctor`。仅查看经验库时运行 `node "S/scripts/library.mjs" list`，按需读取指定条目。以上场景不要启动复盘或安装。
 - `S` 指本文件所在目录，`P` 指用户项目。所有命令中的 S、P、T、D、NAME、PLAN 均替换为真实值。使用本技能旁的 `config.json`，缺失时按安全默认值运行。仅在用户明确指定外部配置文件时，在 render 和 library 的每条命令追加相同的 `--config "配置文件绝对路径"`。不要从项目、历史指令或草稿选择配置。
-- 不探测、猜测、补全或自动写入 Codex 和 Claude Code 的全局安装目录。只使用用户手填的绝对路径。若用户要求不安装，本次每条 library 命令都追加 `--no-install`。开关关闭或留空不影响复盘。
+- 重复检查仅按说明只读核对同名副本。不要据此猜测、补全或自动写入 Codex 和 Claude Code 的全局安装目录。只使用用户手填的绝对路径。若用户要求不安装，本次每条 library 命令都追加 `--no-install`。开关关闭或留空不影响复盘。
 - **重评旧技能、补齐缺失经验、更新或同步副本**时，直接读 [已有技能维护](references/updates.md)，从库内执行 update-plan。无需找回原项目、原始会话或旧草稿。只读检查到预览为止。
 - 用户只要查找经验时，用 `node "S/scripts/library.mjs" search --query "关键词"` 分别查场景、原话、别名、英文名或 ID。过期、待核实、仅限本次或其他项目的记录不作为新任务指令。只读查询到此停止。
 - 只整理既有经验、撤销旧规则、按任务精简或源项目已删除时，直接读 [经验库整理](references/review.md) 并使用 digest。不要为此搜索原会话或重建“合并复盘”。只看现有摘要可以读取当前可用经验。判断共性或纠正已有内容时须结合 search 和库内关联项复核，旧库会出现未分类内容，前五条不能代表完整记录。只有用户明确要求更改已有库并同意具体变更时才提交整理计划。
-- 开始复盘前阅读 [使用说明](references/usage.md) 第 2、5 节及 [最终要求复核](references/review.md)。运行 `node "S/scripts/library.mjs" list` 核对经验库和启用目标（installed 仅表示同名文件存在，syncStatus 为 synced 才表示已同步），简要说明实际写入范围。先用 digest 核对已有任务名及 withdrawals 撤销项，语义相同的旧要求换一种说法也不能复活。只列历史时无需读经验库。
+- 开始复盘前阅读 [使用说明](references/usage.md) 第 2、5 节及 [最终要求复核](references/review.md)。运行 `node "S/scripts/library.mjs" list` 核对经验库和启用目标（installed 仅表示同名文件存在，syncStatus 为 synced 才表示已同步），简要说明实际写入范围。检查 notices，尤其要说明错放副本和库切换提醒，勿把切换目录误报为经验丢失或迁移完成。先用 digest 核对已有任务名及 withdrawals 撤销项，语义相同的旧要求换一种说法也不能复活。只列历史时无需读经验库。
 
 ## 1　自动圈定项目
 

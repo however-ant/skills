@@ -123,6 +123,38 @@ An automatically discovered single-folder project shares its archive with a dire
 
 ## 3　Create or edit the right configuration file
 
+### Diagnose an installation or settings mismatch
+
+```text
+$distill-project-lessons Check my installation and settings without writing files. Show the active entry, selected config, other copies, both platform switches and library path. Explain invalid settings or a switch to an empty library.
+```
+
+You can also open a terminal in the active skill folder and run `node scripts/library.mjs doctor`. This read-only check never writes settings, creates targets or moves a library. Start with `activeEntry` and `configPath`. The `source` field reports `beside-skill` for a personal config beside the entry, `defaults` for no personal file, or `explicit` for a supplied file.
+
+**A Windows example** assumes your client loads skills from `.codex/skills`.
+
+| Location or symptom | What to check |
+| --- | --- |
+| `.codex/distill-project-lessons/config.json` | This copy is missing the `skills` level. Its switches have no effect on the copy being run. |
+| `.codex/skills/distill-project-lessons/config.json` | Edit this file in this example. Back it up first and carry over only the settings you intend to use. |
+| `skill_paths.codex` ends at `.codex` | Use the skills parent, for example `C:/Users/Alex/.codex/skills`. Leave off the skill name and `SKILL.md`. Use your own absolute path. |
+| JSON error | Check the line and column. [JSON requires escaping backslashes](https://www.rfc-editor.org/rfc/rfc8259#section-7). Use forward slashes, lowercase booleans and unique keys. |
+| Directory junction or symbolic link | Verify the physical location. If a Desktop folder points to `D:/code`, use `D:/code/AI-Library` and keep accessing it from the Desktop. |
+| `INVALID_TARGET` | Check the platform, folder depth, absolute path, write access and overlap with another client or the library. Invalid destinations are skipped. |
+
+`copies` shows discovered copies and their settings files. `MISPLACED_COPY` flags a questionable location. `POSSIBLE_DUPLICATE` indicates a potential duplicate. `OTHER_CLIENT_COPY` may represent an intentional second client. Read both `warnings` and `errors`. `ok=true` means no blocking configuration error was found. An invalid config or enabled target makes doctor exit with code 2. Lists, previews and submissions also surface `notices`.
+
+Checks cover common user roots, the area around the running copy, configured client homes and entry headers directly under skills folders. A renamed folder can still match by `name`. The check never scans the whole drive, assumes precedence, fills in installation paths or deletes copies. Compare the results with the client's list. See the [official guide](https://learn.chatgpt.com/docs/build-skills) and [community troubleshooting example](https://github.com/openai/codex/issues/28505).
+
+To compare a downloaded copy, supply its folder explicitly. `--check-copy` is for comparison. Only `--config` changes which file is used for this invocation.
+
+```sh
+node scripts/library.mjs doctor --check-copy "D:/Downloads/distill-project-lessons"
+node scripts/library.mjs doctor --config "D:/Private/lessons.json"
+```
+
+### The personal configuration file
+
 | Question | Answer |
 | --- | --- |
 | Why does the download only contain `config.example.json`? | The template ships with the tool. Keep it intact. The tool uses defaults when no personal configuration exists. |
@@ -171,7 +203,7 @@ An automatically discovered single-folder project shares its archive with a dire
 
 ## 4　Choose where generated skills go
 
-Each app needs three things. Turn on the master switch, turn on the app, and enter the absolute path to its skills directory. The program never discovers or fills in the two destinations. Asking to skip installation overrides both apps for that run without changing your config.
+Each app needs three things. Turn on the master switch, turn on the app, and enter the absolute path to its skills directory. Duplicate checks only report what they find. Supply each destination yourself. Asking to skip installation overrides both apps for that run without changing your config.
 
 | Goal | auto_install | install_targets.codex | install_targets.claude | Fill in under skill_paths |
 | --- | --- | --- | --- | --- |
@@ -288,6 +320,17 @@ library/
 
 Index dates use UTC. Two projects with the same name at different paths have separate archives. Changing `output_dir` switches future reads and writes without moving earlier data. To migrate, finish active reviews, back up and copy the entire library, then change the setting and verify the index and versions before retiring the old copy.
 
+### Did my lessons disappear after a directory change?
+
+`MIGRATION_NEEDED` means another location contains earlier data and the selected directory has a missing or empty registry. `counts` includes historical entries. Use list for current totals. `LIBRARY_SWITCH` means both locations contain data. Neither notice automatically copies, deletes or merges anything. Compare two populated libraries before making changes.
+
+1. Check `library.dir` and `library.state`. Run `node scripts/library.mjs doctor --previous-library "D:/Private/Old-Library"` to name the old directory even without a saved location.
+2. Stop active writers. Back up the old config and entire library. Copy the contents into a private, empty destination, including `registry.json`, `projects`, `skills`, `backups` and every generated view. Keep the registry directly under `output_dir`.
+3. Verify file counts and contents. Update `output_dir` in the active config. Check counts, skill versions and sources with doctor, list and inspect. Old receipts retain historical paths. After verification, archive the previous library or redundant tool copies outside the client's search locations.
+4. If an old skill needs to be installed, use the request in section 4, then verify the installed file and the client's list.
+
+With defaults or a config beside the tool, a successful submission records the last library in `.last-library.local.json` beside the tool. Checks use that hint, the default library and any explicitly supplied previous path. External configs leave this record untouched. Diagnostics never create the record. An earlier path may be unknown after a reinstall or before the first write. Keep settings, the location record and library contents private.
+
 ### Do I need a combined review?
 
 A single review still combines evidence from related chats. **Use one current list by activity.** There is no need for an extra combined report or periodic rescans of old projects. Historical snapshots can contain withdrawn advice. Upgrading leaves existing libraries and files untouched.
@@ -345,6 +388,7 @@ The first library version is 1.0. New supported lessons can raise it to 1.1, 1.2
 **Optional read-only check.** Open a terminal in the folder containing `SKILL.md`. These commands show settings and search the library without reviewing or installing anything.
 
 ```sh
+node scripts/library.mjs doctor
 node scripts/library.mjs list
 node scripts/library.mjs search --query "report"
 ```
@@ -508,4 +552,4 @@ The assistant previews with `update-plan` and submits the same plan with `update
 $distill-project-lessons Inspect the library for report-writing lessons in read-only mode. Show the rules, scope, evidence and linked skills. Explain which variants were combined, kept separate or left in conflict. Distinguish recorded reasons from your inferences. Do not collect history, edit files or install anything.
 ```
 
-**Follow the implementation.** See [maintenance instructions](updates.md), [reconcile.mjs](../scripts/reconcile.mjs) and [sync tests](../tests/reconcile.mjs) for reassessment. For decisions and library maintenance see the [review schema](review.md), [review.mjs](../scripts/review.mjs) and [regression tests](../tests/review.mjs). See [history.mjs](../scripts/history.mjs), [routing.mjs](../scripts/routing.mjs) and [split.mjs](../scripts/split.mjs) for session selection and grouping. [catalog.mjs](../scripts/catalog.mjs) handles identity and comparison. [render.mjs](../scripts/render.mjs) and [library.mjs](../scripts/library.mjs) handle export and publication. The [synthetic tests](../tests/knowledge.mjs) exercise the key behaviors.
+**Follow the implementation.** See [diagnostics.mjs](../scripts/diagnostics.mjs), [diagnostic instructions](diagnostics.md) and [diagnostic tests](../tests/diagnostics.mjs). See [maintenance instructions](updates.md), [reconcile.mjs](../scripts/reconcile.mjs) and [sync tests](../tests/reconcile.mjs) for reassessment. For decisions and library maintenance see the [review schema](review.md), [review.mjs](../scripts/review.mjs) and [regression tests](../tests/review.mjs). See [history.mjs](../scripts/history.mjs), [routing.mjs](../scripts/routing.mjs) and [split.mjs](../scripts/split.mjs) for session selection and grouping. [catalog.mjs](../scripts/catalog.mjs) handles identity and comparison. [render.mjs](../scripts/render.mjs) and [library.mjs](../scripts/library.mjs) handle export and publication. The [synthetic tests](../tests/knowledge.mjs) exercise the key behaviors.

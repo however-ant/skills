@@ -1,3 +1,4 @@
+import {diagnose,remember} from './diagnostics.mjs';
 import {decisions,assess} from './reconcile.mjs';
 import {curate,digestReview,outdated} from './review.mjs';
 import {loadCatalog,search,summary,views,materialize} from './catalog.mjs';
@@ -9,11 +10,11 @@ import {fail} from './common.mjs';
 import {settings,skillName,digest,stat,guard,regular,current} from './settings.mjs';
 
 const {values:o,positionals:[action]}=parseArgs({allowPositionals:true,options:{
-  query:{type:'string'},config:{type:'string'},from:{type:'string'},name:{type:'string'},expect:{type:'string'},
+  'previous-library':{type:'string'},'check-copy':{type:'string'},query:{type:'string'},config:{type:'string'},from:{type:'string'},name:{type:'string'},expect:{type:'string'},
   'no-install':{type:'boolean'},'install-missing':{type:'boolean'},manual:{type:'boolean'},full:{type:'boolean'},
   decisions:{type:'string'},approve:{type:'string',multiple:true}
 }});
-const usage='node library.mjs list|search|inspect|digest|plan|apply|curate-plan|curate-apply|update-plan|update-apply [--decisions FILE] [--manual] [--full] [--install-missing] [--query TEXT] [--config FILE] [--name NAME] [--from RESULT] [--no-install] [--expect PLAN_ID] [--approve PLATFORM:NAME]';
+const usage='node library.mjs doctor|list|search|inspect|digest|plan|apply|curate-plan|curate-apply|update-plan|update-apply [--decisions FILE] [--manual] [--full] [--install-missing] [--check-copy DIR] [--previous-library DIR] [--query TEXT] [--config FILE] [--name NAME] [--from RESULT] [--no-install] [--expect PLAN_ID] [--approve PLATFORM:NAME]';
 const plain = b => b.toString('utf8');
 const value = v => Buffer.from(JSON.stringify(v,null,2)+'\n');
 const infoFile='local/发布清单.private.json';
@@ -21,7 +22,20 @@ const reports=['local/项目复盘.md','local/关键原话.md','local/证据对�
 const runPattern=/^\d{8}T\d{9}Z-[a-f0-9]{8}$/;
 const projectPattern=/^[\p{L}\p{N}_-]{1,45}-[a-f0-9]{10}$/u;
 const version = revision=>'1.'+revision;
-const print = v=>console.log(JSON.stringify(v,null,2));
+let audit,activeConfig;
+function print(v){
+  if(audit){
+    const notices=[...audit.errors,...audit.warnings];
+    if(['apply','curate-apply','update-apply'].includes(action)&&!process.exitCode){
+      try{remember(activeConfig,atomic)}
+      catch(err){notices.push({code:'MARKER_NOT_SAVED',message:'无法记录当前库位置，未影响归档。'+err.message})}
+    }
+    if(notices.length)v.notices=notices;
+    if(action==='list'||action==='inspect')v.configuration={entry:audit.activeEntry,source:audit.source,
+      file:audit.configPath,auto_install:audit.auto_install,install_targets:audit.install_targets};
+  }
+  console.log(JSON.stringify(v,null,2));
+}
 const maybeHash=b=>b===null?null:digest(b);
 
 function mkdir(p){
@@ -519,10 +533,20 @@ function curateLibrary(cfg){
   }finally{fs.unlinkSync(lock)}
 }
 function run(){
+  if(action==='doctor'){
+    const info=diagnose(o.config,{previous:o['previous-library'],check:o['check-copy']});
+    if(!info.ok)process.exitCode=2;
+    return print(info);
+  }
+  if(o['previous-library']||o['check-copy'])fail(usage);
   const maintenance=['digest','curate-plan','curate-apply'].includes(action);
   const standalone=['update-plan','update-apply'].includes(action);
   if(!standalone&&(o.manual||o.full||o['install-missing'])||standalone&&o.from||o['install-missing']&&!o.name)fail(usage);
   const cfg=settings(o.config,action==='digest'||o['no-install']);
+  if(!['search','digest'].includes(action)){
+    activeConfig=cfg;
+    audit=diagnose(o.config,{known:o['no-install']?undefined:cfg});
+  }
   if(standalone)return maintain(cfg);
   if(action==='digest'){
     const {db}=loadCatalog(cfg.root);

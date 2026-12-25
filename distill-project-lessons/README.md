@@ -4,9 +4,9 @@
 
 [设计与实现 · 八个常见问题](references/usage.md#8-设计与实现)　|　[Design and implementation · Eight questions](references/usage.en.md#8-design-and-implementation)
 
-v4.2 按实际项目拆分混合对话，合并多次会话，优先提炼个人偏好、项目约束和精华提示词。第一次使用可以保留全部默认值。**默认归档，自动安装关闭。**
+v4.3 按实际项目拆分混合对话，合并多次会话，优先提炼个人偏好、项目约束和精华提示词。第一次使用可以保留全部默认值。**默认归档，自动安装关闭。**
 
-v4.2 groups sessions by project, splits mixed conversations, and distills personal preferences, scoped constraints, prompts and optional skills. **Archiving is on by default. Automatic installation is off.** You can run your first review without creating a config file.
+v4.3 groups sessions by project, splits mixed conversations, and distills personal preferences, scoped constraints, prompts and optional skills. **Archiving is on by default. Automatic installation is off.** You can run your first review without creating a config file.
 
 ## 从 GitHub 开始 · Start from GitHub
 
@@ -28,6 +28,17 @@ $distill-project-lessons 复盘当前项目，只归档，不安装新技能。�
 ```text
 /distill-project-lessons Review this project using its local Claude Code history. Archive the results without installing skills. Show me the index path.
 ```
+
+## 配置检查 · Check settings
+
+```text
+$distill-project-lessons 只读检查实际配置、重复副本、安装目录和经验库迁移提醒。
+/distill-project-lessons Check the active configuration, copies, installation paths and library switch warnings without writing files.
+```
+
+在技能文件夹执行 `node scripts/library.mjs doctor` 也可以。先核对实际入口，再改它旁边的 `config.json`。修改 `output_dir` 不会搬迁历史库。详见手册第 3、5 节。
+
+You can also run `node scripts/library.mjs doctor` from the skill folder. Check the active entry before editing its `config.json`. Changing `output_dir` leaves the original library in place. See sections 3 and 5.
 
 ## 复用已有经验 · Reuse lessons
 
