@@ -1,10 +1,12 @@
+import {settings,current,digest,skillName,extend} from './settings.mjs';
+import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {parseArgs} from 'node:util';
 import {clean,fail,write,fresh,readJSON} from './common.mjs';
 
-const {values:o}=parseArgs({options:{from:{type:'string'},draft:{type:'string'},out:{type:'string'},check:{type:'boolean'}}});
-const usage='node render.mjs --from PRIVATE_DIR --draft DRAFT.json [--check | --out NEW_DIR]';
+const {values:o}=parseArgs({options:{config:{type:'string'},from:{type:'string'},draft:{type:'string'},out:{type:'string'},check:{type:'boolean'}}});
+const usage='node render.mjs --from PRIVATE_DIR --draft DRAFT.json [--check | --out NEW_DIR] [--config FILE]';
 const string=(s,label)=>{
   if(typeof s!=='string'||!s.trim())fail('缺少有效文本 '+label);
   return s.trim();
@@ -87,16 +89,33 @@ function doRender(){
     retro.push('### 提示词 '+id+'　'+title,'来自经验 '+ids.join('、')+'。'+state+'。');
   }
   handbook.push('## 换一个任务试用','相似任务　'+portable(draft.trial,'trial'),'不应照搬　'+portable(draft.counterexample,'counterexample'));
-  let skill=null;
-  if(draft.workflow){
-    const w=draft.workflow;
-    if(typeof w.name!=='string'||!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(w.name)||w.name.length>64||/^(?:con|prn|aux|nul|com\d|lpt\d)$/i.test(w.name))fail('workflow.name 请使用小写英文与单连字符。');
-    const desc=portable(w.description,'workflow.description');
-    if(desc.length>800||/[\n<>]/.test(desc))fail('workflow.description 应为一行简短说明。');
+  if(draft.workflow&&draft.workflows)fail('workflow 和 workflows 只能提供一个。');
+  const workflows=draft.workflows??(draft.workflow?[draft.workflow]:[]);
+  if(!Array.isArray(workflows))fail('workflows 必须是数组。');
+  const cfg=settings(o.config,true);
+  if(!cfg.multiple&&workflows.length>1)fail('配置只允许一个技能，请保留最有价值的一项。');
+  const skills=new Map();
+  for(const w of workflows){
+    const name=skillName(w.name);
+    if(skills.has(name))fail('同名流程请先合并 '+name);
     const nums=links(w.basedOn,'workflow.basedOn');
     if(!nums.some(n=>['用户确认','检查通过','成品可见'].includes(lessons[n-1].status)))fail('证据不足，先保留提示词候选，省略 workflow。');
-    skill='---\nname: '+w.name+'\ndescription: '+JSON.stringify(desc)+'\n---\n\n'+portable(w.body,'workflow.body')+'\n';
-    retro.push('### 可选通用技能　'+w.name,'来自经验 '+nums.join('、')+'。未安装，跨助手待试用。');
+    const conflict=w.conflict?privateText(w.conflict,'workflow.conflict'):'';
+    let content,mode;
+    if(w.additions!==undefined){
+      if(w.body||w.description)fail('增量模式只填写 baseHash 和 additions，不要同时提交全文。');
+      mode='extend';
+      content=extend(current(cfg.root,name),w,portable);
+    }else{
+      mode='full';
+      const desc=portable(w.description,'workflow.description');
+      if(desc.length>800||/[\n<>]/.test(desc))fail('workflow.description 应为一行简短说明。');
+      content='---\nname: '+name+'\ndescription: '+JSON.stringify(desc)+'\n---\n\n'+portable(w.body,'workflow.body')+'\n';
+    }
+    if(content.length>32000)fail('复用技能过长，请先精简重复规则。');
+    skills.set(name,{name,mode,content,baseHash:mode==='extend'?w.baseHash:null,conflict});
+    retro.push('### 通用技能　'+name,'来自经验 '+nums.join('、')+'。跨助手待试用。归档和安装状态见发布记录。');
+    if(conflict)retro.push('待处理冲突　'+conflict);
   }
   if(draft.openQuestions)retro.push('## 待确认',privateText(draft.openQuestions,'openQuestions'));
   const sources=readJSON(path.join(o.from,'sources.private.json'));
@@ -108,10 +127,19 @@ function doRender(){
   write(local,'证据对照.private.json',Object.fromEntries(Object.entries(sources).filter(([id])=>lessons.some(x=>x.refs.some(r=>r.startsWith(id+'L'))))));
   write(share,'给其他AI的提示词.md',lib.join('\n\n')+'\n');
   write(share,'经验手册.md',handbook.join('\n\n')+'\n');
-  if(skill){
-    const folder=path.join(share,draft.workflow.name);fs.mkdirSync(folder,{mode:0o700});
-    write(folder,'SKILL.md',skill);
+  const candidates=[];
+  for(const {content,...entry} of skills.values()){
+    const folder=path.join(share,entry.name);fs.mkdirSync(folder,{mode:0o700});
+    write(folder,'SKILL.md',content);
+    candidates.push({...entry,hash:digest(content)});
   }
-  console.log(JSON.stringify({dest,lessons:lessons.length,prompts:prompts.length,workflow:draft.workflow?.name||null},null,2));
+  const files=['local/项目复盘.md','local/关键原话.md','local/证据对照.private.json','share/给其他AI的提示词.md','share/经验手册.md'];
+  const stamp=new Date().toISOString().replace(/[-:.]/g,'');
+  const id=stamp+'-'+randomUUID().slice(0,8);
+  const project=path.basename(idx.project).replace(/[^\p{L}\p{N}_-]/gu,'-').slice(0,45)||'project';
+  const projectKey=project+'-'+digest(idx.project).slice(0,10);
+  write(local,'发布清单.private.json',{format:1,id,projectKey,candidates,
+    files:Object.fromEntries(files.map(f=>[f,digest(fs.readFileSync(path.join(dest,f)))]))});
+  console.log(JSON.stringify({dest,lessons:lessons.length,prompts:prompts.length,workflow:candidates[0]?.name||null,workflows:candidates.map(x=>x.name)},null,2));
 }
 try{doRender()}catch(e){console.error(e.message);process.exitCode=1}

@@ -1,0 +1,14 @@
+{
+  "output_dir": "",
+  "auto_install": false,
+  "install_targets": {
+    "codex": false,
+    "claude": false
+  },
+  "skill_paths": {
+    "codex": "",
+    "claude": ""
+  },
+  "on_conflict": "ask",
+  "generate_multiple_skills": true
+}

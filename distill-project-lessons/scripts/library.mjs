@@ -1,0 +1,302 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {parseArgs} from 'node:util';
+import {fail} from './common.mjs';
+import {settings,skillName,digest,stat,guard,regular,current} from './settings.mjs';
+
+const {values:o,positionals:[action]}=parseArgs({allowPositionals:true,options:{
+  config:{type:'string'},from:{type:'string'},name:{type:'string'},expect:{type:'string'},
+  'no-install':{type:'boolean'},approve:{type:'string',multiple:true}
+}});
+const usage='node library.mjs list|inspect|plan|apply [--config FILE] [--name NAME] [--from RESULT] [--no-install] [--expect PLAN_ID] [--approve PLATFORM:NAME]';
+const plain = b => b.toString('utf8');
+const value = v => Buffer.from(JSON.stringify(v,null,2)+'\n');
+const infoFile='local/发布清单.private.json';
+const reports=['local/项目复盘.md','local/关键原话.md','local/证据对照.private.json','share/给其他AI的提示词.md','share/经验手册.md'];
+const runPattern=/^\d{8}T\d{9}Z-[a-f0-9]{8}$/;
+const projectPattern=/^[\p{L}\p{N}_-]{1,45}-[a-f0-9]{10}$/u;
+const version = revision=>'1.'+revision;
+const print = v=>console.log(JSON.stringify(v,null,2));
+const maybeHash=b=>b===null?null:digest(b);
+
+function mkdir(p){
+  guard(p);
+  fs.mkdirSync(p,{recursive:true,mode:0o700});
+  guard(p);
+}
+function folders(dir){
+  guard(dir);
+  if(!stat(dir))return [];
+  return fs.readdirSync(dir,{withFileTypes:true}).filter(e=>e.isDirectory()&&!e.isSymbolicLink()).map(e=>e.name).sort();
+}
+function read(p){
+  const b=regular(p);
+  if(!b)fail('缺少必需文件 '+p);
+  return b;
+}
+function inventory(cfg,name){
+  const library=path.join(cfg.root,'skills');
+  const result={...cfg,library:[],installed:{},syncStatus:{}};
+  if(name){
+    skillName(name);
+    result.library=current(cfg.root,name);
+    if(result.library)result.library.version=version(result.library.revision);
+  }else{
+    for(const key of folders(library)){
+      try{
+        const base=current(cfg.root,key);
+        result.library.push({name:key,version:version(base.revision),description:base.content.split('\n')[2]?.slice(13,240)});
+      }catch(e){result.library.push({name:key,warning:e.message})}
+    }
+  }
+  for(const [k,root] of Object.entries(cfg.targets)){
+    try{
+      const status=result.syncStatus[k]={};
+      function report(n,managed){
+        try{
+          const file=regular(path.join(root,n,'SKILL.md'));
+          status[n]=!file?'not-installed':!managed?'unmanaged':digest(file)===managed.hash?'synced':managed.previous.includes(digest(file))?'older-version':'modified-or-unmanaged';
+        }catch{status[n]='unreadable'}
+      }
+      if(!name){
+        result.installed[k]=folders(root).filter(n=>!n.startsWith('.')&&n!=='distill-project-lessons'&&fs.existsSync(path.join(root,n,'SKILL.md')));
+        for(const n of result.installed[k])status[n]='unmanaged';
+        for(const row of result.library)if(!row.warning)report(row.name,current(cfg.root,row.name));
+      }else{
+        report(name,result.library);
+        const b=regular(path.join(root,name,'SKILL.md'));
+        result.installed[k]=b?{hash:digest(b),content:plain(b).slice(0,32000),truncated:b.length>32000}:null;
+      }
+    }catch(e){result.installed[k]={warning:e.message}}
+  }
+  return result;
+}
+
+// Never import arbitrary files from a result directory or install scripts from it.
+function capture(dir,cfg){
+  const meta=read(path.join(dir,infoFile)), manifest=JSON.parse(plain(meta));
+  const {id,projectKey,candidates,files}=manifest;
+  if(manifest.format!==1||!runPattern.test(id)||!projectPattern.test(projectKey)||!Array.isArray(candidates))
+    fail('无效的复盘清单，请重新渲染。');
+  if(!cfg.multiple&&candidates.length>1)fail('配置仅允许一个技能。');
+  const items=new Map([[infoFile,meta]]);
+  function add(file,hash){
+    const b=read(path.join(dir,file));
+    if(hash!==digest(b))fail('复盘文件发生变化，请重新渲染 '+file);
+    items.set(file,b);return plain(b);
+  }
+  for(const f of reports)add(f,files[f]);
+  const workflows=new Map();
+  for(const w of candidates){
+    const name=skillName(w.name);
+    if(workflows.has(name))fail('存在重复的技能名。');
+    const content=add('share/'+name+'/SKILL.md',w.hash);
+    if(!content.startsWith('---\nname: '+name+'\ndescription: "')||!/^---\nname: [a-z0-9-]+\ndescription: "[^\n]+"\n---\n\n[\s\S]+$/.test(content))
+      fail('待安装文件头无效 '+name);
+    workflows.set(name,{...w,content});
+  }
+  return {manifest,items,workflows,identity:digest(meta),dest:path.join(cfg.root,'projects',projectKey,id)};
+}
+function delta(oldText,newText){
+  const lines=t=>new Set(t.split(/\r?\n/).map(x=>x.trim()).filter(Boolean));
+  const a=lines(oldText),b=lines(newText);
+  return {added:[...b].filter(x=>!a.has(x)),removed:[...a].filter(x=>!b.has(x))};
+}
+function strategy(base,w){
+  if(base?.hash===w.hash)return {action:'unchanged'};
+  if(w.conflict)return {action:'conflict',reason:w.conflict};
+  if(w.mode==='extend'){
+    if(!base||w.baseHash!==base.hash||!w.content.startsWith(base.content.trimEnd()+'\n'))
+      return {action:'stale',reason:'当前基线已经变化，请重新读取并渲染增量。'};
+    return {action:'extend'};
+  }
+  if(!base)return {action:'create'};
+  return {action:'conflict',reason:'全文修改可能改变已有规则，请检查差异或改用增量模式。'};
+}
+function platformPlan(root,name,w,base){
+  const dir=path.join(root,name),file=path.join(dir,'SKILL.md');
+  try{
+    const old=regular(file),hash=maybeHash(old);
+    if(hash===w.hash)return {action:'unchanged',hash};
+    if(!old&&!stat(dir))return {action:'install',hash};
+    if(!old)return {action:'blocked',reason:'同名目录缺少 SKILL.md，已保护。'};
+    if(old.length>160000)return {action:'blocked',reason:'已有文件过大，请手动处理。'};
+    const known=base&&(base.hash===hash||base.previous.includes(hash));
+    if(known)return {action:'update',hash};
+    return {action:'conflict',hash,reason:'已有同名技能未由本库管理，或包含手动修改。',diff:delta(plain(old),w.content)};
+  }catch(e){return {action:'blocked',reason:e.message}}
+}
+function preview(cfg,snapshot){
+  const plan={root:cfg.root,targets:cfg.targets,skipped:cfg.skipped,on_conflict:cfg.conflict,
+    archive:snapshot.dest,manifest:snapshot.identity,skills:[]};
+  for(const [name,w] of snapshot.workflows){
+    const base=current(cfg.root,name);
+    const decision=strategy(base,w);
+    const revision=base?base.revision+(decision.action==='unchanged'?0:1):0;
+    const entry={name,oldHash:base?.hash||null,newHash:w.hash,version:version(revision),
+      library:decision,targets:{}};
+    if(base&&base.hash!==w.hash)entry.diff=delta(base.content,w.content);
+    for(const [k,dir] of Object.entries(cfg.targets))
+      entry.targets[k]=platformPlan(dir,name,w,base);
+    plan.skills.push(entry);
+  }
+  const conflicts=[];
+  for(const e of plan.skills){
+    for(const [k,d] of Object.entries({library:e.library,...e.targets}))
+      if(d.action==='conflict')conflicts.push(k+':'+e.name);
+  }
+  plan.conflicts=conflicts;
+  plan.planId=digest(JSON.stringify(plan));
+  return plan;
+}
+
+// Write new material first. Replace only the exact revision that was inspected.
+function atomic(file,bytes,expected=null){
+  const dir=path.dirname(file);mkdir(dir);
+  const temp=path.join(dir,'.lessons-'+randomUUID()+'.tmp');
+  fs.writeFileSync(temp,bytes,{flag:'wx',mode:0o600});
+  try{
+    if(maybeHash(regular(file))!==expected)fail('目标在检查后发生变化，停止覆盖 '+file);
+    if(expected===null)fs.copyFileSync(temp,file,fs.constants.COPYFILE_EXCL);
+    else fs.renameSync(temp,file);
+    if(!read(file).equals(bytes))fail('写入核验失败 '+file);
+  }finally{if(fs.existsSync(temp))fs.unlinkSync(temp)}
+}
+function ensure(file,bytes){
+  const old=regular(file);
+  if(!old)atomic(file,bytes);
+  else if(!old.equals(bytes))fail('归档已有不同内容，保留原文件 '+file);
+}
+function backup(cfg,run,name,k,bytes){
+  const dest=path.join(cfg.root,'backups',run,name,k,'SKILL.md');
+  ensure(dest,bytes);
+  return dest;
+}
+function archive(cfg,snap){
+  for(const [f,b] of snap.items)if(f!==infoFile)ensure(path.join(snap.dest,f),b);
+  ensure(path.join(snap.dest,infoFile),snap.items.get(infoFile));
+}
+function rebuildIndex(cfg){
+  const lines=['# 项目复盘索引','','按项目归档，日期采用 UTC。请勿对外分享 local 下的内容。'];
+  const central=path.join(cfg.root,'skills');
+  const names=folders(central);
+  if(names.length)lines.push('','## 当前技能','');
+  for(const n of names){
+    try{const latest=current(cfg.root,n);if(latest)lines.push('- ['+n+'](skills/'+n+'/SKILL.md) · v'+version(latest.revision));}catch{lines.push('- 有一项版本记录异常，请检查 list。')}
+  }
+  const dir=path.join(cfg.root,'projects');
+  for(const project of folders(dir).filter(x=>projectPattern.test(x))){
+    lines.push('','## '+project,'');
+    for(const id of folders(path.join(dir,project)).filter(x=>runPattern.test(x)).reverse()){
+      const ref='projects/'+project+'/'+id+'/';
+      if(!stat(path.join(cfg.root,ref,infoFile)))continue;
+      const rawTitle=plain(regular(path.join(cfg.root,ref,'local','项目复盘.md'))||Buffer.alloc(0)).split('\n')[0];
+      const title=rawTitle.replace(/^# +/,'').replace(/[<>\[\]()!*_\x60\\]/g,' ').slice(0,100).trim();
+      const date=id.slice(0,4)+'-'+id.slice(4,6)+'-'+id.slice(6,8)+' '+id.slice(9,11)+':'+id.slice(11,13)+':'+id.slice(13,15);
+      lines.push('- '+date+'　'+title+'　[项目复盘]('+ref+'local/项目复盘.md) · [提示词]('+ref+'share/给其他AI的提示词.md) · [经验手册]('+ref+'share/经验手册.md)');
+    }
+  }
+  const index=path.join(cfg.root,'索引.md'),old=regular(index),next=Buffer.from(lines.join('\n')+'\n');
+  if(old&&!plain(old).startsWith('# 项目复盘索引\n'))fail('索引位置已有其他文件，未覆盖。');
+  if(!old?.equals(next))atomic(index,next,maybeHash(old));
+}
+
+function commitLibrary(cfg,run,e,w,snap){
+  const name=e.name,base=current(cfg.root,name),dir=path.join(cfg.root,'skills',name);
+  if((base?.hash||null)!==e.oldHash)fail('经验库内容有变，重新检查后再发布。');
+  const md=path.join(dir,'SKILL.md'),state=path.join(dir,'state.json');
+  const oldState=regular(state);
+  const info={hash:w.hash,revision:base?base.revision+1:0,
+    previous:base?[...new Set([...base.previous,base.hash])]:[],
+    source:snap.manifest.projectKey+'/'+snap.manifest.id};
+  let saved=null;
+  if(base){
+    saved=backup(cfg,run,name,'library',Buffer.from(base.content));
+    ensure(path.join(path.dirname(saved),'state.json'),oldState);
+  }
+  atomic(md,Buffer.from(w.content),e.oldHash);
+  try{atomic(state,value(info),maybeHash(oldState))}
+  catch(err){
+    if(base)atomic(md,Buffer.from(base.content),w.hash);
+    else if(maybeHash(regular(md))===w.hash)fs.unlinkSync(md);
+    throw err;
+  }
+  return saved;
+}
+function apply(cfg,snap,plan,approved){
+  const run=snap.manifest.id+'-'+randomUUID().slice(0,8);
+  const result={archive:snap.dest,index:path.join(cfg.root,'索引.md'),skipped:cfg.skipped,skills:[],pending:[],errors:[]};
+  const allowed=(name,k,d)=>{
+    if(d.action==='conflict'&&!approved.has(k+':'+name)){
+      if(cfg.conflict==='ask')result.pending.push(k+':'+name);
+      return false;
+    }
+    return true;
+  };
+  archive(cfg,snap);
+  for(const e of plan.skills){
+    const name=e.name,w=snap.workflows.get(name),record={name,targets:{},backups:[]};
+    result.skills.push(record);
+    if(e.library.action==='stale'||!allowed(name,'library',e.library)){
+      record.library='skipped';record.reason=e.library.reason;
+      if(e.library.action==='stale')result.errors.push(name+' 版本过期');
+      continue;
+    }
+    if(e.library.action!=='unchanged'){
+      const file=commitLibrary(cfg,run,e,w,snap);
+      if(file)record.backups.push(file);
+    }
+    record.library=e.library.action==='conflict'?'approved-update':e.library.action;
+    record.version=e.version;
+    for(const [k,d] of Object.entries(e.targets)){
+      if(d.action==='blocked'||!allowed(name,k,d)){
+        record.targets[k]='skipped: '+d.reason;
+        if(d.action==='blocked')result.errors.push(k+' / '+name+' '+d.reason);
+        continue;
+      }
+      if(d.action==='unchanged'){record.targets[k]='unchanged';continue}
+      try{
+        const file=path.join(cfg.targets[k],name,'SKILL.md');
+        if(d.hash){
+          const old=read(file);
+          if(digest(old)!==d.hash)fail('目标已改变，请重新预览。');
+          record.backups.push(backup(cfg,run,name,k,old));
+        }
+        atomic(file,Buffer.from(w.content),d.hash);
+        record.targets[k]=d.action==='conflict'?'approved-update':d.action;
+      }catch(err){record.targets[k]='error';result.errors.push(k+' / '+name+' '+err.message)}
+    }
+  }
+  rebuildIndex(cfg);
+  const receipt=path.join(snap.dest,'local','发布记录-'+run.slice(-8)+'.private.json');
+  atomic(receipt,value(result));
+  result.receipt=receipt;
+  if(result.errors.length)process.exitCode=2;
+  return result;
+}
+function run(){
+  const cfg=settings(o.config,o['no-install']);
+  if(action==='list')return print(inventory(cfg));
+  if(action==='inspect'&&o.name)return print(inventory(cfg,o.name));
+  if(!['plan','apply'].includes(action)||!o.from)fail(usage);
+  const src=path.resolve(o.from);
+  const snap=capture(src,cfg),plan=preview(cfg,snap);
+  if(action==='plan')return print(plan);
+  if(!o.expect||o.expect!==plan.planId)fail('请先预览，目标或内容有变化时需重新 plan。');
+  const approved=new Set(o.approve||[]);
+  for(const id of approved){
+    if(cfg.conflict!=='ask'||!plan.conflicts.includes(id))fail('仅可确认本次计划列出的冲突。');
+  }
+  mkdir(cfg.root);
+  const lock=path.join(cfg.root,'.publish.lock');
+  try{fs.writeFileSync(lock,String(process.pid),{flag:'wx',mode:0o600})}
+  catch{fail('经验库不可写或已有发布任务，请检查 '+lock)}
+  try{
+    // Re-read after acquiring the lock. A concurrent run cannot silently win.
+    const after=preview(cfg,snap);
+    if(after.planId!==plan.planId)fail('经验库已更新，请再次预览。');
+    print(apply(cfg,snap,after,approved));
+  }finally{fs.unlinkSync(lock)}
+}
+try{run()}catch(e){console.error(e.message);process.exitCode=1}
