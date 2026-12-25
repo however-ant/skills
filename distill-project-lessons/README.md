@@ -2,9 +2,9 @@
 
 [中文新手手册](references/usage.md)　|　[English guide](references/usage.en.md)　|　[config.example.json](config.example.json)
 
-从同一项目的本地会话提炼提示词、解决办法和可选的新技能。第一次使用可以保留全部默认值。**默认归档，自动安装关闭。**
+v4 按实际项目拆分混合对话，合并多次会话，优先提炼个人偏好、项目约束和精华提示词。第一次使用可以保留全部默认值。**默认归档，自动安装关闭。**
 
-Turn local project conversations into reusable prompts, lessons, and optional skills. **Archiving is on by default. Automatic installation is off.** You can run your first review without creating a config file.
+v4 groups sessions by project, splits mixed conversations, and distills personal preferences, scoped constraints, prompts and optional skills. **Archiving is on by default. Automatic installation is off.** You can run your first review without creating a config file.
 
 ## 从 GitHub 开始 · Start from GitHub
 
@@ -26,6 +26,16 @@ $distill-project-lessons 复盘当前项目，只归档，不安装新技能。�
 ```text
 /distill-project-lessons Review this project using its local Claude Code history. Archive the results without installing skills. Show me the index path.
 ```
+
+## 复用已有经验 · Reuse lessons
+
+```text
+$distill-project-lessons 只查询个人写作偏好和报告提示词，不采集、不安装。
+/distill-project-lessons Search for my writing preferences and report prompts without collecting or installing anything.
+```
+
+临时要求归入项目约束并标为仅限本次。注册表自动维护 ID、别名、范围和关联。项目专属技能不会全局安装。  
+One-off requirements stay within the original project and task. A private registry tracks IDs, aliases, scope and dependencies. Project-specific skills stay out of global installations.
 
 ## 文件放在哪里 · Where the files live
 

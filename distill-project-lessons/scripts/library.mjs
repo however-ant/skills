@@ -1,3 +1,4 @@
+import {loadCatalog,search,summary,views,materialize} from './catalog.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -6,10 +7,10 @@ import {fail} from './common.mjs';
 import {settings,skillName,digest,stat,guard,regular,current} from './settings.mjs';
 
 const {values:o,positionals:[action]}=parseArgs({allowPositionals:true,options:{
-  config:{type:'string'},from:{type:'string'},name:{type:'string'},expect:{type:'string'},
+  query:{type:'string'},config:{type:'string'},from:{type:'string'},name:{type:'string'},expect:{type:'string'},
   'no-install':{type:'boolean'},approve:{type:'string',multiple:true}
 }});
-const usage='node library.mjs list|inspect|plan|apply [--config FILE] [--name NAME] [--from RESULT] [--no-install] [--expect PLAN_ID] [--approve PLATFORM:NAME]';
+const usage='node library.mjs list|search|inspect|plan|apply [--query TEXT] [--config FILE] [--name NAME] [--from RESULT] [--no-install] [--expect PLAN_ID] [--approve PLATFORM:NAME]';
 const plain = b => b.toString('utf8');
 const value = v => Buffer.from(JSON.stringify(v,null,2)+'\n');
 const infoFile='local/发布清单.private.json';
@@ -37,16 +38,19 @@ function read(p){
 }
 function inventory(cfg,name){
   const library=path.join(cfg.root,'skills');
-  const result={...cfg,library:[],installed:{},syncStatus:{}};
+  const {db}=loadCatalog(cfg.root);
+  const result={...cfg,catalog:summary(db),library:[],installed:{},syncStatus:{}};
   if(name){
     skillName(name);
+    result.identity=db.skills.find(s=>s.name===name);
     result.library=current(cfg.root,name);
     if(result.library)result.library.version=version(result.library.revision);
   }else{
     for(const key of folders(library)){
       try{
         const base=current(cfg.root,key);
-        result.library.push({name:key,version:version(base.revision),description:base.content.split('\n')[2]?.slice(13,240)});
+        const meta=db.skills.find(s=>s.name===key);
+        result.library.push({name:key,id:meta?.id,type:meta?.type,purpose:meta?.purpose,project:meta?.project,version:version(base.revision),description:meta?.description?.slice(0,240)});
       }catch(e){result.library.push({name:key,warning:e.message})}
     }
   }
@@ -77,9 +81,9 @@ function inventory(cfg,name){
 function capture(dir,cfg){
   const meta=read(path.join(dir,infoFile)), manifest=JSON.parse(plain(meta));
   const {id,projectKey,candidates,files}=manifest;
-  if(manifest.format!==1||!runPattern.test(id)||!projectPattern.test(projectKey)||!Array.isArray(candidates))
+  if(![1,4].includes(manifest.format)||!runPattern.test(id)||!projectPattern.test(projectKey)||!Array.isArray(candidates))
     fail('无效的复盘清单，请重新渲染。');
-  if(!cfg.multiple&&candidates.length>1)fail('配置仅允许一个技能。');
+  if(!cfg.multiple&&candidates.filter(c=>!c.refresh).length>1)fail('配置仅允许一个技能。');
   const items=new Map([[infoFile,meta]]);
   function add(file,hash){
     const b=read(path.join(dir,file));
@@ -87,6 +91,7 @@ function capture(dir,cfg){
     items.set(file,b);return plain(b);
   }
   for(const f of reports)add(f,files[f]);
+  const patch=manifest.format===4?JSON.parse(add('local/知识变更.private.json',files['local/知识变更.private.json'])):null;
   const workflows=new Map();
   for(const w of candidates){
     const name=skillName(w.name);
@@ -94,9 +99,10 @@ function capture(dir,cfg){
     const content=add('share/'+name+'/SKILL.md',w.hash);
     if(!content.startsWith('---\nname: '+name+'\ndescription: "')||!/^---\nname: [a-z0-9-]+\ndescription: "[^\n]+"\n---\n\n[\s\S]+$/.test(content))
       fail('待安装文件头无效 '+name);
+    if(patch&&(w.identity?.name!==name||!/^S[0-9a-f]{16}$/.test(w.identity.id)))fail('Invalid identity.');
     workflows.set(name,{...w,content});
   }
-  return {manifest,items,workflows,identity:digest(meta),dest:path.join(cfg.root,'projects',projectKey,id)};
+  return {patch,manifest,items,workflows,identity:digest(meta),dest:path.join(cfg.root,'projects',projectKey,id)};
 }
 function delta(oldText,newText){
   const lines=t=>new Set(t.split(/\r?\n/).map(x=>x.trim()).filter(Boolean));
@@ -130,18 +136,27 @@ function platformPlan(root,name,w,base){
 function preview(cfg,snapshot){
   const plan={root:cfg.root,targets:cfg.targets,skipped:cfg.skipped,on_conflict:cfg.conflict,
     archive:snapshot.dest,manifest:snapshot.identity,skills:[]};
+  const {db,base}=loadCatalog(cfg.root),patch=snapshot.patch;
+  plan.catalogBase=base;
+  if(patch){
+    if(patch.base!==base&&db.latest!==snapshot.identity)fail('经验库已变化，请按当前版本重新渲染，再预览。');
+    plan.knowledge={lessons:patch.lessons.map(l=>({id:l.id,scope:l.scope,context:l.context,rule:l.rule,
+      active:l.active,once:l.once,action:db.lessons.some(x=>x.id===l.id)?'reuse':'new'})),
+      prompts:patch.prompts.map(p=>p.id),held:patch.held,revisions:db.latest===snapshot.identity?[]:patch.revisions};
+  }
   for(const [name,w] of snapshot.workflows){
     const base=current(cfg.root,name);
+    if(base?.identity&&!patch&&base.hash!==w.hash)fail('已有新版技能，请用 format 4 更新。');
     const decision=strategy(base,w);
     const revision=base?base.revision+(decision.action==='unchanged'?0:1):0;
-    const entry={name,oldHash:base?.hash||null,newHash:w.hash,version:version(revision),
+    const entry={name,id:w.identity?.id,alias:w.identity?.aliases,scope:w.identity?.project,oldHash:base?.hash||null,newHash:w.hash,version:version(revision),
       library:decision,targets:{}};
     if(base&&base.hash!==w.hash)entry.diff=delta(base.content,w.content);
     for(const [k,dir] of Object.entries(cfg.targets))
-      entry.targets[k]=platformPlan(dir,name,w,base);
+      entry.targets[k]=(w.identity?.project||base?.identity?.project)?{action:'local-only',reason:'仅限来源项目'}:platformPlan(dir,name,w,base);
     plan.skills.push(entry);
   }
-  const conflicts=[];
+  const conflicts=(plan.knowledge?.revisions||[]).map(r=>'lesson:'+r.id);
   for(const e of plan.skills){
     for(const [k,d] of Object.entries({library:e.library,...e.targets}))
       if(d.action==='conflict')conflicts.push(k+':'+e.name);
@@ -179,6 +194,7 @@ function archive(cfg,snap){
 }
 function rebuildIndex(cfg){
   const lines=['# 项目复盘索引','','按项目归档，日期采用 UTC。请勿对外分享 local 下的内容。'];
+  if(stat(path.join(cfg.root,'registry.json')))lines.push('','[个人偏好](个人偏好.md) · [精华提示词库](精华提示词库.md) · [经验库](经验库.md) · [技能注册表](registry.json)');
   const central=path.join(cfg.root,'skills');
   const names=folders(central);
   if(names.length)lines.push('','## 当前技能','');
@@ -207,7 +223,7 @@ function commitLibrary(cfg,run,e,w,snap){
   if((base?.hash||null)!==e.oldHash)fail('经验库内容有变，重新检查后再发布。');
   const md=path.join(dir,'SKILL.md'),state=path.join(dir,'state.json');
   const oldState=regular(state);
-  const info={hash:w.hash,revision:base?base.revision+1:0,
+  const info={identity:w.identity,hash:w.hash,revision:base?base.revision+1:0,
     previous:base?[...new Set([...base.previous,base.hash])]:[],
     source:snap.manifest.projectKey+'/'+snap.manifest.id};
   let saved=null;
@@ -224,6 +240,23 @@ function commitLibrary(cfg,run,e,w,snap){
   }
   return saved;
 }
+function saveCatalog(cfg,snap,run,final){
+  const {db,bytes,file}=loadCatalog(cfg.root);
+  if(!snap.patch&&!bytes)return;
+  if(snap.patch)materialize(db,snap.patch);
+  db.latest=snap.identity;
+  if(!bytes||!value(db).equals(bytes)){
+    db.revision++;
+    if(bytes)ensure(path.join(cfg.root,'backups',run,final?'published':'before','registry.json'),bytes);
+    atomic(file,value(db),maybeHash(bytes));
+  }
+  if(final)for(const [name,parts] of Object.entries(views(db))){
+    const p=path.join(cfg.root,name),old=regular(p),next=Buffer.from(parts.join('\n\n')+'\n');
+    if(old&&!plain(old).startsWith(parts[0]+'\n'))fail('保留经验库中的非受管文件 '+p);
+    if(!old?.equals(next))atomic(p,next,maybeHash(old));
+  }
+  return summary(db);
+}
 function apply(cfg,snap,plan,approved){
   const run=snap.manifest.id+'-'+randomUUID().slice(0,8);
   const result={archive:snap.dest,index:path.join(cfg.root,'索引.md'),skipped:cfg.skipped,skills:[],pending:[],errors:[]};
@@ -234,7 +267,11 @@ function apply(cfg,snap,plan,approved){
     }
     return true;
   };
+  for(const change of plan.knowledge?.revisions||[]){
+    if(!approved.has('lesson:'+change.id))fail('经验修订需要明确确认，未写入。请移除修订或按计划逐项确认。');
+  }
   archive(cfg,snap);
+  saveCatalog(cfg,snap,run,false);
   for(const e of plan.skills){
     const name=e.name,w=snap.workflows.get(name),record={name,targets:{},backups:[]};
     result.skills.push(record);
@@ -247,9 +284,20 @@ function apply(cfg,snap,plan,approved){
       const file=commitLibrary(cfg,run,e,w,snap);
       if(file)record.backups.push(file);
     }
+    if(e.library.action==='unchanged'&&w.identity){
+      const state=path.join(cfg.root,'skills',name,'state.json'),old=read(state),info=JSON.parse(plain(old));
+      if(JSON.stringify(w.identity)!==JSON.stringify(info.identity)){
+        if(info.hash!==w.hash)fail('Skill changed before registry update.');
+        const saved=backup(cfg,run,name,'library',read(path.join(cfg.root,'skills',name,'SKILL.md')));
+        ensure(path.join(path.dirname(saved),'state.json'),old);
+        record.backups.push(saved);
+        atomic(state,value({...info,identity:w.identity}),digest(old));
+      }
+    }
     record.library=e.library.action==='conflict'?'approved-update':e.library.action;
     record.version=e.version;
     for(const [k,d] of Object.entries(e.targets)){
+      if(d.action==='local-only'){record.targets[k]='local-only';continue}
       if(d.action==='blocked'||!allowed(name,k,d)){
         record.targets[k]='skipped: '+d.reason;
         if(d.action==='blocked')result.errors.push(k+' / '+name+' '+d.reason);
@@ -268,6 +316,7 @@ function apply(cfg,snap,plan,approved){
       }catch(err){record.targets[k]='error';result.errors.push(k+' / '+name+' '+err.message)}
     }
   }
+  result.catalog=saveCatalog(cfg,snap,run,true);
   rebuildIndex(cfg);
   const receipt=path.join(snap.dest,'local','发布记录-'+run.slice(-8)+'.private.json');
   atomic(receipt,value(result));
@@ -277,6 +326,7 @@ function apply(cfg,snap,plan,approved){
 }
 function run(){
   const cfg=settings(o.config,o['no-install']);
+  if(action==='search'&&o.query?.trim())return print(search(loadCatalog(cfg.root).db,o.query));
   if(action==='list')return print(inventory(cfg));
   if(action==='inspect'&&o.name)return print(inventory(cfg,o.name));
   if(!['plan','apply'].includes(action)||!o.from)fail(usage);

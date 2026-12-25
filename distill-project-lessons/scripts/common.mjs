@@ -35,7 +35,7 @@ function git(cwd,args){
 export function scope(opt){
   const start=key(path.resolve(opt.project||'.'));
   if(!start||!fs.statSync(start,{throwIfNoEntry:false})?.isDirectory())fail('请指定存在的项目目录。');
-  const top=opt.folder?'':key(git(start,['rev-parse','--show-toplevel']).trim());
+  const top=(opt.folder||opt.workspace)?'':key(git(start,['rev-parse','--show-toplevel']).trim());
   const root=top||start, roots=new Set([root]);
   if(top){
     const items=git(top,['worktree','list','--porcelain','-z']).split('\0');
@@ -57,7 +57,7 @@ export function scope(opt){
     const found=[...roots].some(r=>{
       if(!inside(p,r))return false;
       for(let dir=p;dir!==r;dir=path.dirname(dir)){
-        if(fs.existsSync(path.join(dir,'.git'))||path.dirname(dir)===dir)return false;
+        if((!opt.workspace&&fs.existsSync(path.join(dir,'.git')))||path.dirname(dir)===dir)return false;
       }
       return true;
     });

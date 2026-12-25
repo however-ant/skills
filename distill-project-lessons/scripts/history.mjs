@@ -1,12 +1,13 @@
+import {router,touches} from './routing.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {parseArgs} from 'node:util';
 import {scope,records,clean,hash,fail,write,fresh} from './common.mjs';
 
-const help='node history.mjs list|collect [--project DIR] [--folder] [--include OLD_DIR] [--codex-home DIR] [--claude-home DIR] [--only SESSION,...] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--out NEW_PRIVATE_DIR]';
+const help='node history.mjs list|collect [--project DIR] [--folder | --workspace] [--map FILE] [--include OLD_DIR] [--codex-home DIR] [--claude-home DIR] [--only SESSION,...] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--out NEW_PRIVATE_DIR]';
 const {values:o,positionals}=parseArgs({allowPositionals:true,options:{
-  project:{type:'string'},folder:{type:'boolean'},include:{type:'string',multiple:true},
+  project:{type:'string'},workspace:{type:'boolean'},map:{type:'string'},folder:{type:'boolean'},include:{type:'string',multiple:true},
   'codex-home':{type:'string'},'claude-home':{type:'string'},only:{type:'string'},
   since:{type:'string'},until:{type:'string'},out:{type:'string'},help:{type:'boolean'}
 }});
@@ -59,7 +60,7 @@ async function find(s){
         const id=String(h.id),k=tool+'|'+id;
         if(!groups.has(k))groups.set(k,{id,tool,session:(tool==='codex'?'C':'A')+hash(k).slice(0,10),parent:h.parent,parts:[]});
         const group=groups.get(k);
-        group.parts.push({file:f,time:String(h.time||''),bytes:fs.statSync(f).size});
+        group.parts.push({file:f,cwd:h.cwd,time:String(h.time||''),bytes:fs.statSync(f).size});
       }catch{counts.unreadable++}
     }
   }
@@ -93,6 +94,8 @@ function human(v){
     .trim();
 }
 const flags=[
+ ['偏好',/喜欢|习惯|风格|口吻|语气|偏好|格式|模板|太像|ai\s*味|prefer|style|tone|template/i],
+ ['时效',/仅这次|本次|这一次|只限|临时|以后|每次|今后|only this|this time|from now/i],
  ['纠偏',/不是|不对|还是没|错了|改回|搞错|重新|应该是|我说的|不要再|仍然|instead|wrong|not what|revert/i],
  ['边界',/保留|不要|不得|禁止|只需|不能|必须|只改|别动|without|preserve|must|never/i],
  ['核验',/检查|测试|验证|复现|验收|对照|对比|确认|实际|check|test|verify/i],
@@ -106,16 +109,16 @@ function clip(str,limit){
   counts.clipped++;return str.slice(0,Math.floor(limit*0.7))+'\n[…已截断…]\n'+str.slice(-Math.floor(limit*0.3));
 }
 async function extract(g,part,s){
-  const arr=[];let active=true,current=null,turn='',stamp=part.time;
+  const arr=[];let cwd=part.cwd,active=true,current=null,turn='',stamp=part.time;
   const finalize=()=>{
     if(!current)return;
     // Discard raw responses before advancing to the next turn.
-    const {raw,answer,n,t,uid,review,aborted,checks}=current;
+    const {raw,answer,n,t,uid,review,aborted,checks,routeCwd,paths}=current;
     current=null;
     if(review){counts.reviewTurns++;return}
     const question=clean(raw,s.roots);
     if(!question)return;
-    arr.push({n,t,uid,aborted,checks,digest:hash(raw),
+    arr.push({n,t,uid,aborted,checks,route:s.routing.classify(routeCwd,paths,question),digest:hash(raw),
       norm:hash(question.replace(/\s+/g,' ').toLowerCase()),
       question:clip(question,3600),answer:clip(clean(answer,s.roots),1200),
       edited:question!==raw||question.length>3600});
@@ -128,8 +131,9 @@ async function extract(g,part,s){
       current.origins.add(origin);return;
     }
     finalize();
-    current={raw:v,origins:new Set([origin]),n,t,uid:uid||turn,answer:'',checks:{},commands:new Set(),review:isReview(v)};
+    current={routeCwd:cwd,paths:new Set(),raw:v,origins:new Set([origin]),n,t,uid:uid||turn,answer:'',checks:{},commands:new Set(),review:isReview(v)};
   };
+  const add=v=>{if(current&&typeof v==='string'&&v.length<=4096&&current.paths.size<100)current.paths.add(v)};
   const answer=v=>{if(current&&v)current.answer=v};
   const check=(cmd,code,id)=>{
     if(!current||typeof code!=='number')return;
@@ -146,17 +150,19 @@ async function extract(g,part,s){
     const p=r.payload||{},t=String(r.timestamp||stamp);
     if(g.tool==='claude'){
       if(r.isSidechain||r.agentId||r.isMeta||r.isCompactSummary||r.isApiErrorMessage)continue;
-      if(r.cwd){active=s.match(r.cwd);if(!active)counts.excludedContexts++}
+      if(r.cwd){cwd=r.cwd;active=s.match(r.cwd);if(!active)counts.excludedContexts++}
       if(!active||String(r.sessionId)!==g.id){finalize();continue}
       const v=text(r.message?.content);
       if(r.type==='user'&&r.message?.role==='user'&&v)user(v,'claude',n,t,r.uuid);
-      if(r.type==='assistant'&&r.message?.role==='assistant')answer(v);
+      if(r.type==='assistant'&&r.message?.role==='assistant'){
+        answer(v);if(Array.isArray(r.message.content))for(const block of r.message.content)if(block)touches(block,add);
+      }
       continue;
     }
     if(r.type==='session_meta'||r.type==='turn_context'){
       if(r.type==='session_meta'||(p.turn_id&&p.turn_id!==turn))finalize();
       if(r.type==='session_meta'&&(!p.cwd||p.source?.subagent||p.source==='subagent')){active=false;continue}
-      if(p.cwd){active=s.match(p.cwd);detached=false;if(!active){counts.excludedContexts++;finalize()}}
+      if(p.cwd){cwd=p.cwd;active=s.match(p.cwd);detached=false;if(!active){counts.excludedContexts++;finalize()}}
       if(p.turn_id)turn=p.turn_id;
       continue;
     }
@@ -164,6 +170,7 @@ async function extract(g,part,s){
       finalize();turn=p.turn_id||'';stamp=t;continue;
     }
     if(!active||detached)continue;
+    if(current){touches(p,add);if(p.item)touches(p.item,add)}
     if(r.type==='response_item'&&p.type==='message'){
       if(p.role==='user')user(text(p.content),'response',n,t);
       if(p.role==='assistant'&&p.phase!=='commentary')answer(text(p.content));
@@ -188,10 +195,13 @@ async function run(){
   if(!['list','collect'].includes(action)||positionals.length!==1)fail(help);
   for(const d of [o.since,o.until])if(d&&(!/^\d{4}-\d{2}-\d{2}$/.test(d)||isNaN(Date.parse(d))||new Date(d).toISOString().slice(0,10)!==d))fail('日期格式应为 YYYY-MM-DD。');
   if(o.since&&o.until&&o.since>o.until)fail('起始日期晚于截止日期。');
-  const s=scope(o),groups=await find(s);
+  if(o.workspace&&o.folder)fail('Use --workspace or --folder.');
+  const s=scope(o);
+  s.routing=router(s,o,warnings);
+  const groups=await find(s);
   const sessions=groups.map(g=>({session:g.session,family:g.family,source:g.tool,files:g.parts.length,
     start:g.parts[0].time.slice(0,10),bytes:g.parts.reduce((a,p)=>a+p.bytes,0)}));
-  const info={project:s.root,scope:s.mode,roots:s.roots,counts,warnings,sessions};
+  const info={routing:s.routing.projects,workspace:!!o.workspace,project:s.root,scope:s.mode,roots:s.roots,counts,warnings,sessions};
   if(action==='list'){console.log(JSON.stringify(info,null,2));return}
   const out=fresh(o.out),batches=[],seen=new Set(),repeats=new Map(),sources={};
   let block='',total=0;
@@ -226,7 +236,7 @@ async function run(){
       if(ids.some(x=>seen.has(x))){counts.duplicates++;continue}
       ids.forEach(x=>seen.add(x));
       const ref=u.partKey+'L'+u.n;
-      const entry={ref,family:g.family,day,signals:flags.filter(([,r])=>r.test(question)).map(([v])=>v),
+      const entry={ref,event:hash(g.family+'|'+(u.uid||u.t+'|'+u.n)+'|'+digest),route:u.route,family:g.family,day,signals:flags.filter(([,r])=>r.test(question)).map(([v])=>v),
         user:question,assistant_claim:u.answer,exit_signals:u.checks};
       if(u.aborted)entry.aborted=true;
       if(u.edited)entry.edited=true;
